@@ -170,7 +170,7 @@ Assign each line its cost_head from what the line is (a material line is raw_boa
 Known suppliers (supplier_match must be an exact copy from this list, or null):
 ${list(suppliers)}
 
-Known Design Build projects (project_match only if the document names one exactly from this list, otherwise null):
+Known Design Build projects (project_match must be the closest name from this list even if spelled differently; null only if the document names a clearly different project or none):
 ${list(projects)}
 
 Known inventory items (for each MATERIAL line, material_match must be an exact copy from this list, or null, with your genuine confidence that it is the same product):
@@ -225,7 +225,7 @@ Deno.serve(async (req) => {
 
     const [{ data: suppliers }, { data: projects }, { data: items }] = await Promise.all([
       admin.from('suppliers').select('id, name').eq('active', true),
-      admin.from('design_projects').select('id, name'),
+      admin.rpc('design_projects_with_expenses').then(async ({ data: ids }) => await admin.from('design_projects').select('id, name').in('id', (ids as string[] | null)?.length ? (ids as string[]) : ['00000000-0000-0000-0000-000000000000'])),
       admin.from('inventory_items').select('id, name').eq('active', true),
     ])
     const supplierIdMap = new Map((suppliers || []).map((s: { id: string; name: string }) => [s.name, s.id]))
@@ -245,7 +245,7 @@ If the supplier is not on the known list, still read supplier_text exactly as wr
 Known suppliers (match supplier_text against this list; supplier_match must be an exact copy from here or null):
 ${[...supplierIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}
 
-Known Design Build projects (match project_text against this list; project_match must be an exact copy from here or null):
+Known Design Build projects (match project_text against this list; project_match must be the CLOSEST name from here, even if spelled differently, or null only when the document clearly names a different project):
 ${[...projectIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}
 
 Known inventory items (for each MATERIAL line, match its description against this list even when the wording differs -- e.g. "18mm MR Ply" and "Century Ply 18mm Marine Grade" can be the same product. material_match must be an exact copy from this list or null, with your genuine confidence 0-1 that it's the same product, not just a similar one):
@@ -294,24 +294,19 @@ ${[...itemIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}`
     }
 
     const supplierId = extracted.supplier_match ? supplierIdMap.get(extracted.supplier_match) ?? null : null
-    // A project name that is on file is used. A new name is created as a Design Build project under
-    // that name, so the bill is never left without a project just because the project was not set up yet.
+    // The project is matched only against projects that already have expenses, closest name first. A name that
+    // matches none is NOT turned into a new project: it is kept as project_text for the auditor to decide
+    // whether it is an existing project or a new one.
     const projectName = String(extracted.project_text ?? '').trim()
     const isPlaceholder = projectName.length < 2 || /^(na|n\/a|none|nil|-+)$/i.test(projectName)
+    const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, '')
     let designProjectId: string | null = extracted.project_match ? projectIdMap.get(extracted.project_match) ?? null : null
     if (!designProjectId && !isPlaceholder) {
-      const existing = [...projectIdMap.entries()].find(([n]) => n.trim().toLowerCase() === projectName.toLowerCase())
-      if (existing) {
-        designProjectId = existing[1]
-      } else {
-        const { data: created, error: createErr } = await admin.from('design_projects')
-          .insert({ code: `DP-${crypto.randomUUID().slice(0, 6).toUpperCase()}`, name: projectName, created_by: caller.id })
-          .select('id, name').single()
-        if (createErr) throw new Error(`Could not create the project "${projectName}": ${createErr.message}`)
-        designProjectId = created.id
-        projectIdMap.set(created.name, created.id)
-      }
+      const want = norm(projectName)
+      const hit = [...projectIdMap.entries()].find(([n]) => { const k = norm(n); return k && (k === want || (want.length >= 4 && (k.includes(want) || want.includes(k)))) })
+      if (hit) designProjectId = hit[1]
     }
+    const unmatchedProjectText = !designProjectId && !isPlaceholder ? projectName : null
 
     const fieldConfidence = {
       bill_number: extracted.bill_number_confidence ?? null,
