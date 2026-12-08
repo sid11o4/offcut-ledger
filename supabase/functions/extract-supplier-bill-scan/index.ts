@@ -126,7 +126,7 @@ async function callAnthropic(apiKey: string, body: unknown): Promise<any> {
 }
 
 // deno-lint-ignore no-explicit-any
-async function extractBill(apiKey: string, mimeType: string, fileBase64: string, prompt: string): Promise<any> {
+async function extractBill(apiKey: string, mimeType: string, fileBase64: string, prompt: string, extra?: string): Promise<any> {
   // A PDF goes in as a 'document' block so every page of a multi-page scan is read.
   const fileBlock = mimeType === 'application/pdf'
     ? { type: 'document', source: { type: 'base64', media_type: mimeType, data: fileBase64 } }
@@ -146,7 +146,7 @@ async function extractBill(apiKey: string, mimeType: string, fileBase64: string,
         // The prompt (with the known lists) is cached; it comes before the file so the cache can be reused.
         { type: 'text', text: prompt, cache_control: { type: 'ephemeral' } },
         fileBlock,
-        { type: 'text', text: 'Call extract_bill_slip with everything found on the slip.' },
+        { type: 'text', text: (extra ? extra + '\n\n' : '') + 'Call extract_bill_slip with everything found on the slip.' },
       ],
     }],
   })
@@ -197,18 +197,20 @@ Deno.serve(async (req) => {
     return json({ error: 'ANTHROPIC_API_KEY is not set on this project. Add it under Supabase dashboard -> Edge Functions -> Secrets.' }, 500)
   }
 
-  let body: { bill_id?: string; kind?: string }
+  let body: { bill_id?: string; kind?: string; rescan?: boolean }
   try { body = await req.json() } catch { return json({ error: 'Invalid JSON body.' }, 400) }
   const billId = String(body.bill_id ?? '')
   const vendorMode = body.kind === 'vendor'
+  const rescan = body.rescan === true
   if (!billId) return json({ error: 'bill_id is required.' }, 400)
 
   const admin = createClient(url, serviceKey)
 
   const { data: bill, error: billErr } = await admin.from('supplier_bills').select('*').eq('id', billId).single()
   if (billErr || !bill) return json({ error: 'Bill not found.' }, 404)
-  if (bill.created_by !== caller.id) return json({ error: 'You can only extract a bill you uploaded.' }, 403)
+  if (!rescan && bill.created_by !== caller.id) return json({ error: 'You can only extract a bill you uploaded.' }, 403)
   if (!bill.scan_image_path) return json({ error: 'This bill has no scanned image.' }, 400)
+  if (rescan && bill.status !== 'pending_review') return json({ error: 'Only a bill still in review can be rescanned.' }, 400)
 
   try {
     const { data: fileBlob, error: dlErr } = await admin.storage.from('scan-uploads').download(bill.scan_image_path)
@@ -253,18 +255,42 @@ ${[...itemIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}`
       ? vendorBillPrompt(isPdf, [...supplierIdMap.keys()], [...projectIdMap.keys()], [...itemIdMap.keys()])
       : slipPrompt
 
-    const extracted = await extractBill(apiKey, mimeType, fileBase64, prompt)
+    let extracted = await extractBill(apiKey, mimeType, fileBase64, prompt)
+    // A rescan means the first reading had a mistake. Read it again from scratch knowing that, then check the
+    // second reading against the document line by line and correct it.
+    if (rescan) {
+      const { data: prevLines } = await admin.from('supplier_bill_items')
+        .select('description, quantity, unit_text, rate_inclusive, gst_percent').eq('bill_id', billId).order('sort_order')
+      const prevSummary = JSON.stringify({
+        bill_number: bill.internal_bill_number, bill_date: bill.bill_date, supplier: bill.supplier_text,
+        stored_total: bill.grand_total, previous_lines: prevLines ?? [], previous_remarks: bill.remarks,
+      })
+      const deep = `DEEP RESCAN. The person checking this bill says the earlier scan of it contained a mistake (wrong lines, quantities, rates, GST, discount, total, bill number or date). Do not trust it: here is what it stored, only so you know what to doubt -- ${prevSummary}\nRead the document again from scratch, slowly, in this order: (1) every printed column header and what each column means; (2) every line, digit by digit, including handwriting, with its quantity, unit, rate, discount and amount column; (3) the tax summary, discount, round-off and the printed grand total. Do not skip, merge or invent lines. Check that the lines (less discounts, plus any separately printed tax) add up to the printed grand total, and if they do not, re-read the lines until they do or until you are sure which figure on the document is unreadable.`
+      extracted = await extractBill(apiKey, mimeType, fileBase64, prompt, deep)
+      const verify = `VERIFY. This is a first reading of the document: ${JSON.stringify(extracted)}\nCompare it to the document line by line and correct every difference (missing or extra lines, quantities, units, rates, discount %, GST, totals, bill number, date, supplier). Make sure the lines add up to the printed grand total. Report the corrected full extraction.`
+      extracted = await extractBill(apiKey, mimeType, fileBase64, prompt, verify)
+    }
 
     // A vendor bill can be a quotation, price list or estimate with no bill number or vendor name, so in
     // vendor mode whatever was read is kept and the missing details are filled in by hand in review.
     const expected = vendorMode ? 'vendor_bill' : 'formgrid_slip'
     if (!vendorMode && extracted.document_type !== expected) {
+      if (rescan) return json({ error: 'This does not read as a FORMGRID Bill / Payment Slip, so the bill was left as it was.' }, 422)
       await admin.from('supplier_bills').delete().eq('id', billId)
       return json({
         error: vendorMode
           ? 'This is a FORMGRID Bill / Payment Slip. Use Scan FORMGRID bill for it.'
           : 'This is a vendor\'s own bill, not a FORMGRID slip. Use Scan vendor bill for it.',
       })
+    }
+
+    // The rescan succeeded, so the old reading's lines and payments are replaced by the new one.
+    if (rescan) {
+      const { error: delItemsErr } = await admin.from('supplier_bill_items').delete().eq('bill_id', billId)
+      if (delItemsErr) throw new Error(`Could not clear the old lines: ${delItemsErr.message}`)
+      const { error: delPayErr } = await admin.from('supplier_bill_payments').delete().eq('bill_id', billId)
+      if (delPayErr) throw new Error(`Could not clear the old payments: ${delPayErr.message}`)
+      await admin.from('supplier_bills').update({ remarks: null }).eq('id', billId)
     }
 
     const supplierId = extracted.supplier_match ? supplierIdMap.get(extracted.supplier_match) ?? null : null
