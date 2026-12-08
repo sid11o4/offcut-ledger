@@ -165,6 +165,7 @@ export default function BillAuditQueue() {
     const { data: fnResult, error: fnErr } = await supabase.functions.invoke('extract-supplier-bill-scan', { body: { bill_id: bill.id, kind } })
     if (fnErr) throw new Error(fnResult?.error || fnErr.message)
     if (fnResult?.error) throw new Error(fnResult.error)
+    if (fnResult?.warning) toast.error(`${bill.internal_bill_number}: ${fnResult.warning}`)
     // The AI then proposes an inventory match for each material line; the auditor confirms them in review.
     if (kind === 'vendor') try { await supabase.functions.invoke('match-bill-items', { body: { bill_id: bill.id } }) } catch { /* matching can be run again from the bill */ }
     // A vendor bill's amount is owed to the vendor on credit until it is paid.
