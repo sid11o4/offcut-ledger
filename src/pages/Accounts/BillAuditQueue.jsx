@@ -204,9 +204,11 @@ export default function BillAuditQueue() {
         const { data, error } = await supabase.functions.invoke('analyze-bill-pages', { body: { path: tmp, page_count: count } })
         if (error || data?.error) throw new Error(data?.error || error.message)
         groups = data.groups
+        if (!Array.isArray(groups) || !groups.length) throw new Error('no grouping returned')
       } catch (err) {
-        toast.error(`${file.name}: could not tell its ${count} pages apart (${err.message || err}); kept as one bill.`)
-        return [file]
+        // If the AI cannot say which pages belong together, every page becomes its own bill (the auditor can merge by hand).
+        toast.error(`${file.name}: could not group its ${count} pages (${err.message || err}); splitting into one bill per page.`)
+        groups = eachPage(count)
       } finally {
         if (tmp) supabase.storage.from('scan-uploads').remove([tmp])
       }
