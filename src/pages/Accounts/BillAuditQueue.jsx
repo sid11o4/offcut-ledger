@@ -652,6 +652,31 @@ function AuditPanel({ billId, onDone }) {
     onDone()
   }, [billId, billQ.data, toast, onDone])
 
+  async function rescanBill() {
+    if (saving) return
+    if (!window.confirm('Rescan this bill deeply? It is read again from the scan, checked line by line against the printed total, and its lines and payment rows are replaced. Edits you made to those lines are lost.')) return
+    setSaving(true)
+    try {
+      const kind = billQ.data?.bill_source === 'vendor' ? 'vendor' : 'slip'
+      const { data, error } = await supabase.functions.invoke('extract-supplier-bill-scan', { body: { bill_id: billId, kind, rescan: true } })
+      if (error || data?.error) throw new Error(data?.error || error.message)
+      if (kind === 'vendor') {
+        try { await supabase.functions.invoke('match-bill-items', { body: { bill_id: billId } }) } catch { /* can be run again */ }
+        const { data: scanned } = await supabase.from('supplier_bills').select('grand_total').eq('id', billId).single()
+        const total = Number(scanned?.grand_total || 0)
+        if (total > 0) await supabase.from('supplier_bill_payments').insert({ bill_id: billId, mode: 'credit', allocated_amount: total, created_by: profile.id })
+      }
+      if (data?.warning) toast.error(data.warning)
+      else toast.success('Rescanned — check the lines below.')
+      qc.invalidateQueries({ queryKey: ['supplier_bill', billId] })
+      qc.invalidateQueries({ queryKey: ['supplier_bills_queue'] })
+      qc.invalidateQueries()
+    } catch (err) {
+      toast.error(`Rescan failed: ${err.message || err}`)
+    }
+    setSaving(false)
+  }
+
   async function deleteBill() {
     if (!window.confirm('Permanently delete this bill and its line items and payments? This cannot be undone.')) return
     const { error } = await supabase.rpc('delete_supplier_bill', { p_bill_id: billId })
@@ -812,6 +837,7 @@ function AuditPanel({ billId, onDone }) {
 
         <div className="flex items-center gap-2 pt-1">
           <button className="btn-secondary" onClick={flag}>Flag issue <kbd className="ml-1 text-[10px] opacity-60">F</kbd></button>
+          <button className="btn-secondary" disabled={saving} onClick={rescanBill} title="Read this bill again from the scan, more carefully">{saving ? 'Working…' : 'Rescan'}</button>
           <button className="btn-secondary text-bad" onClick={deleteBill}>Delete bill <kbd className="ml-1 text-[10px] opacity-60">Del</kbd></button>
           <button className="btn-primary flex-1" disabled={saving} onClick={approve}>
             {saving ? 'Approving…' : 'Approve & next'} <kbd className="ml-1 text-[10px] opacity-60">⏎</kbd>
