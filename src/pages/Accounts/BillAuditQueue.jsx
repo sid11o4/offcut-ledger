@@ -16,6 +16,8 @@ const MATERIAL_HEADS = [
 ]
 const LABOUR_HEADS = [['factory_labour', 'Factory Labour'], ['site_labour', 'Site Labour'], ['employee_salary', 'Employee Salary']]
 const COST_HEADS = [...MATERIAL_HEADS, ...LABOUR_HEADS]
+// Freight and other charges are not stock: they are costed to the project but never posted to inventory.
+const NON_STOCK_HEADS = ['transport', 'miscellaneous']
 
 const ANNEX_KINDS = [['vendor_bill', 'Vendor bill'], ['gst_invoice', 'GST invoice'], ['other', 'Other']]
 
@@ -894,7 +896,7 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
   // The AI proposes the matching inventory item (match-bill-items); it is never applied silently: the
   // auditor confirms it and chooses which name the item keeps.
   const candidate = (() => {
-    if (formgrid || item.item_type !== 'material' || item.inventory_item_id || item.consumed_directly || skipGuess) return null
+    if (formgrid || item.item_type !== 'material' || NON_STOCK_HEADS.includes(item.cost_head) || item.inventory_item_id || item.consumed_directly || skipGuess) return null
     if (suggestion?.suggested_inventory_item_id) {
       const inv = (itemsQ.data || []).find((i) => i.id === suggestion.suggested_inventory_item_id)
       if (inv) return { inv, confidence: suggestion.confidence, suggestionId: suggestion.id }
@@ -933,9 +935,20 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
         <EditCell label="Description" className="col-span-12 sm:col-span-8" value={item.description} onSave={(v) => patch({ description: v.trim() || item.description, description_text: v.trim() || item.description })} />
         <label className="block col-span-12 sm:col-span-4">
           <span className="block text-[10px] uppercase tracking-wide text-ink-400">Type</span>
-          <Select value={item.item_type} onChange={(e) => patch({ item_type: e.target.value, cost_head: null })} className="py-1 text-sm">
+          <Select
+            value={item.item_type === 'labour' ? 'labour' : NON_STOCK_HEADS.includes(item.cost_head) ? item.cost_head : 'material'}
+            onChange={(e) => {
+              const v = e.target.value
+              if (v === 'labour') patch({ item_type: 'labour', cost_head: null, inventory_item_id: null })
+              else if (NON_STOCK_HEADS.includes(v)) patch({ item_type: 'material', cost_head: v, inventory_item_id: null })
+              else patch({ item_type: 'material', cost_head: null })
+            }}
+            className="py-1 text-sm"
+          >
             <option value="material">material</option>
             <option value="labour">labour</option>
+            <option value="transport">freight / transport</option>
+            <option value="miscellaneous">other charge</option>
           </Select>
         </label>
         <EditCell label="Qty" type="number" step="any" className="col-span-4 sm:col-span-3" value={item.quantity} onSave={(v) => num(v) > 0 ? patch({ quantity: num(v) }) : toast.error('Quantity must be more than zero.')} />
@@ -967,7 +980,7 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </Select>
         {num(item.quantity) > 1 && <button type="button" className="btn-ghost text-xs px-2" onClick={() => setSplitting({ qty: '', project: '' })}>Split quantity</button>}
-        {!formgrid && item.item_type === 'material' && <>
+        {!formgrid && item.item_type === 'material' && !NON_STOCK_HEADS.includes(item.cost_head) && <>
           <span className="text-xs text-ink-500 ml-2">On approval</span>
           <Select value={item.consumed_directly ? 'consumed' : 'inventory'} onChange={(e) => patch({ consumed_directly: e.target.value === 'consumed' })} className="w-auto py-1 text-xs">
             <option value="inventory">Add to inventory</option>
@@ -1019,7 +1032,7 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
           </div>
         </div>
       )}
-      {!formgrid && item.item_type === 'material' && !item.inventory_item_id && (!candidate || skipGuess) && !picking && (
+      {!formgrid && item.item_type === 'material' && !NON_STOCK_HEADS.includes(item.cost_head) && !item.inventory_item_id && (!candidate || skipGuess) && !picking && (
         <div className="flex items-center gap-2 mt-2">
           <span className="text-xs text-ink-500">Link to inventory</span>
           <Select value={manualId} onChange={(e) => {
