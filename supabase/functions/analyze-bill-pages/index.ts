@@ -91,7 +91,7 @@ Deno.serve(async (req) => {
 
 Pages belong to the SAME bill when: they carry the same invoice / bill number, the page says "page 2 of 3" or similar, the item table simply continues without a new header, or only the last page carries the totals, GST summary and signature. A page is a DIFFERENT bill when it has its own invoice number, its own supplier, date and totals. A FORMGRID "Bill / Payment Slip" page is always its own bill, however many there are. A terms page, delivery note or blank back page belongs to the bill before it.
 
-Every page from 1 to ${pageCount} must appear exactly once, in order. When in doubt whether two pages are one bill, keep them together.`,
+Every page from 1 to ${pageCount} must appear exactly once, in order. Different bills are far more common in this pile than multi-page bills, so unless a page clearly continues the previous one (same invoice number, \"page x of y\", or an unheaded continuing item table), start a NEW bill. When in doubt, split.`,
             },
           ],
         }],
