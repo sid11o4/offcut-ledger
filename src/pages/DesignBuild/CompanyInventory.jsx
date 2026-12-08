@@ -65,6 +65,7 @@ export default function CompanyInventory() {
   const [editComposite, setEditComposite] = useState(null)
   const [makeOpen, setMakeOpen] = useState(false)
   const [group, setGroup] = useState('All')
+  const [consuming, setConsuming] = useState(false)
   const toast = useToast()
   const canOperate = hasPermission('inventory_operate')
   const currentProject = (projectsQ.data || []).find((p) => p.id === projectId)
@@ -88,6 +89,20 @@ export default function CompanyInventory() {
   const shownRows = (group === 'All' ? [...rows] : rows.filter((r) => groupOf(r.item_id) === group))
     .sort((a, b) => GROUPS.indexOf(groupOf(a.item_id)) - GROUPS.indexOf(groupOf(b.item_id)) || String(a.item_name).localeCompare(String(b.item_name)))
 
+  async function consumeAll() {
+    const live = rows.filter((r) => Number(r.quantity) > 0)
+    if (!live.length) return toast.error('Nothing left to consume.')
+    const worth = live.reduce((t, r) => t + Number(r.value), 0)
+    if (!window.confirm(`Consume all ${live.length} item(s) in this project's stock (worth about ${Math.round(worth).toLocaleString('en-IN')})? Each is recorded as used by this project today.`)) return
+    setConsuming(true)
+    const { error } = await supabase.rpc('consume_all_project_stock', { p_design_project_id: projectId })
+    setConsuming(false)
+    if (error) return toast.error(error.message)
+    toast.success('All remaining stock consumed.')
+    invalidateInventory(qc)
+    qc.invalidateQueries({ queryKey: ['design_project_stock_list'] })
+  }
+
   async function changeCategory(itemId, category) {
     const { error } = await supabase.rpc('set_inventory_category', { p_item_id: itemId, p_category: category })
     if (error) return toast.error(error.message)
@@ -108,6 +123,7 @@ export default function CompanyInventory() {
               <>
                 <button className="btn-secondary" onClick={() => setCompositeOpen(true)}>New composite material</button>
                 {!projectId && <button className="btn-secondary" onClick={() => setMakeOpen(true)}>Make composite</button>}
+                {projectId && <button className="btn-secondary" disabled={consuming || !rows.some((r) => Number(r.quantity) > 0)} onClick={consumeAll}>{consuming ? 'Consuming…' : 'Consume all'}</button>}
                 <button className="btn-secondary" onClick={() => setTransferOpen(true)}>Transfer</button>
                 <button className="btn-primary" onClick={() => setPurchaseOpen(true)}>Record purchase</button>
               </>
