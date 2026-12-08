@@ -508,6 +508,21 @@ function AuditPanel({ billId, onDone }) {
   const suppliersQ = useSuppliers()
   const projectsQ = useDesignProjects()
   const [saving, setSaving] = useState(false)
+  // Only projects that already have an expense are offered; a new one is added from the picker itself.
+  const withExpensesQ = useQuery({
+    queryKey: ['design_projects_with_expenses'],
+    queryFn: async () => { const { data, error } = await supabase.rpc('design_projects_with_expenses'); if (error) throw error; return data || [] },
+  })
+  async function createProject(name) {
+    const clean = String(name || '').trim()
+    if (clean.length < 2) { toast.error('Enter a project name.'); return null }
+    const { data, error } = await supabase.from('design_projects').insert({ code: `DP-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, name: clean }).select('id').single()
+    if (error) { toast.error(error.message); return null }
+    toast.success(`Project "${clean}" added.`)
+    qc.invalidateQueries({ queryKey: ['design_projects'] })
+    qc.invalidateQueries({ queryKey: ['design_projects_with_expenses'] })
+    return data.id
+  }
 
   const billQ = useQuery({
     queryKey: ['supplier_bill', billId],
@@ -617,6 +632,9 @@ function AuditPanel({ billId, onDone }) {
     },
   }).data
 
+  const expenseIds = new Set(withExpensesQ.data || [])
+  const inUseIds = new Set([billQ.data?.design_project_id, ...(itemsLineQ.data || []).map((l) => l.design_project_id)].filter(Boolean))
+  const pickableProjects = (projectsQ.data || []).filter((p) => expenseIds.has(p.id) || inUseIds.has(p.id))
   const totalAllocated = (paymentsQ.data || []).reduce((s, p) => s + Number(p.allocated_amount), 0)
   // The bill's own total leaves out lines that pay vendor credit, but their payment is still made through it.
   const creditLinesTotal = (itemsLineQ.data || []).filter((l) => l.pays_vendor_credit).reduce((sum, l) => sum + Number(l.total_amount || 0), 0)
@@ -771,9 +789,29 @@ function AuditPanel({ billId, onDone }) {
             <Field label="Project (or the Design Build company)">
               <Select value={b.design_project_id || ''} onChange={(e) => patchBill({ design_project_id: e.target.value || null })}>
                 <option value="">Design Build company (no project)</option>
-                {(projectsQ.data || []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {pickableProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </Select>
+              <button type="button" className="btn-ghost text-xs mt-1" onClick={async () => {
+                const id = await createProject(window.prompt('Name of the new project'))
+                if (id) patchBill({ design_project_id: id })
+              }}>+ New project</button>
             </Field>
+            {!b.design_project_id && b.project_text && (
+              <div className="rounded-md border border-ink-200 bg-ink-50 p-2.5 text-sm space-y-2">
+                <p>The bill names a project <b>"{b.project_text}"</b>, but it matches none of the projects that already have expenses. Is it one of the others, or a new project?</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select className="w-auto py-1 text-xs" value="" onChange={(e) => e.target.value && patchBill({ design_project_id: e.target.value })}>
+                    <option value="">Pick an existing project…</option>
+                    {(projectsQ.data || []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </Select>
+                  <button type="button" className="btn-secondary text-xs" onClick={async () => {
+                    const id = await createProject(b.project_text)
+                    if (id) patchBill({ design_project_id: id })
+                  }}>Create "{b.project_text}" as a new project</button>
+                  <button type="button" className="btn-ghost text-xs" onClick={() => patchBill({ project_text: null })}>Company level / ignore</button>
+                </div>
+              </div>
+            )}
             <Field label="Expense nature (indicative — follows the line items)">
               <Select value={b.expense_nature} onChange={(e) => patchBill({ expense_nature: e.target.value })}>
                 <option value="material">Material</option><option value="labour">Labour</option><option value="both">Both</option>
@@ -817,7 +855,7 @@ function AuditPanel({ billId, onDone }) {
           {!itemsLineQ.data?.length ? <EmptyState title="No line items extracted" /> : (
             <div className="space-y-2">
               {itemsLineQ.data.map((li) => (
-                <LineItemRow key={li.id} item={li} suggestions={(suggestionsQ.data || []).filter((s) => s.supplier_bill_item_id === li.id)} billId={billId} formgrid={b.bill_source === 'formgrid'} projects={projectsQ.data || []} billProjectId={b.design_project_id} />
+                <LineItemRow key={li.id} item={li} suggestions={(suggestionsQ.data || []).filter((s) => s.supplier_bill_item_id === li.id)} billId={billId} formgrid={b.bill_source === 'formgrid'} projects={pickableProjects} billProjectId={b.design_project_id} onNewProject={createProject} />
               ))}
             </div>
           )}
@@ -864,7 +902,7 @@ function EditCell({ label, value, onSave, type = 'text', className = '', step })
   )
 }
 
-function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [], billProjectId = null }) {
+function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [], billProjectId = null, onNewProject }) {
   const toast = useToast()
   const qc = useQueryClient()
   const itemsQ = useInventoryItems()
@@ -995,8 +1033,13 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
         <span className="text-xs text-ink-500">Project</span>
         <Select
           value={item.company_level ? '__company' : (item.design_project_id || '')}
-          onChange={(e) => {
+          onChange={async (e) => {
             const v = e.target.value
+            if (v === '__new') {
+              const id = onNewProject ? await onNewProject(window.prompt('Name of the new project')) : null
+              if (id) patch({ company_level: false, design_project_id: id })
+              return
+            }
             patch(v === '__company' ? { company_level: true, design_project_id: null } : { company_level: false, design_project_id: v || null })
           }}
           className="w-auto py-1 text-xs"
@@ -1004,6 +1047,7 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
           <option value="">{billProjectId ? 'Same as the bill' : 'Same as the bill (company)'}</option>
           <option value="__company">Design Build company (no project)</option>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {onNewProject && <option value="__new">+ New project…</option>}
         </Select>
         {num(item.quantity) > 1 && <button type="button" className="btn-ghost text-xs px-2" onClick={() => setSplitting({ qty: '', project: '' })}>Split quantity</button>}
         {!formgrid && item.item_type === 'material' && !NON_STOCK_HEADS.includes(item.cost_head) && <>
