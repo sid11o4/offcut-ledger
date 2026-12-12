@@ -208,3 +208,6 @@
 @media screen and (max-width: 640px) {
   .rpt .tp-room, .rpt .tp-row { grid-template-columns: 1fr; gap: 1mm; }
 }
+.rpt .tag.warn { border-color: #d9bf8c; color: #8a5a12; }
+.rpt .snag-list .tasks li { align-items: start; } .rpt .snag-list .tick { margin-top: 0.7mm; }
+.rpt .snag-list { grid-template-columns: 1fr; }

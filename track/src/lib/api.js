@@ -30,13 +30,13 @@ export async function loadPlan(projectId, categories) {
     rooms: must(rooms),
     items: must(items).map((i) => ({
       id: i.id, roomId: i.room_id, title: i.title, sqft: Number(i.sqft), polish: i.polish,
-      categoryId: i.category_id, cat: byId.get(i.category_id), progress: progress.get(i.id) || [],
+      categoryId: i.category_id, cat: byId.get(i.category_id), extra: i.extra_tasks || [], progress: progress.get(i.id) || [],
     })),
   }
 }
 
 export function summarise(plan) {
-  const rows = plan.items.map((i) => ({ roomId: i.roomId, pct: itemPct(i.cat, i.polish, i.progress), weight: itemWeight(i.cat, i.sqft) }))
+  const rows = plan.items.map((i) => ({ roomId: i.roomId, pct: itemPct(i.cat, i.polish, i.progress, i.extra), weight: itemWeight(i.cat, i.sqft) }))
   return {
     overall: weighted(rows),
     rooms: plan.rooms.map((r) => ({ ...r, pct: weighted(rows.filter((x) => x.roomId === r.id)), items: plan.items.filter((i) => i.roomId === r.id).length })),
@@ -85,6 +85,18 @@ export async function closeDay(id, plan, uid) {
   must(await supabase.from('track_daily_reports').update({
     end_state: snapshotOf(plan.items), end_pct: s.overall, closed_by: uid, closed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
   }).eq('id', id))
+}
+// Day snapshots store each item's progress by task position. When an item's task list changes,
+// rewrite that item's entries in every day of the project so past reports still read correctly.
+export async function remapItemInReports(projectId, itemId, remap) {
+  const rows = must(await supabase.from('track_daily_reports').select('id, start_state, end_state').eq('project_id', projectId))
+  for (const r of rows) {
+    const patch = {}
+    for (const k of ['start_state', 'end_state']) {
+      if (r[k] && Array.isArray(r[k][itemId])) patch[k] = { ...r[k], [itemId]: remap(r[k][itemId]) }
+    }
+    if (Object.keys(patch).length) must(await supabase.from('track_daily_reports').update(patch).eq('id', r.id))
+  }
 }
 export async function reopenDay(id) {
   must(await supabase.from('track_daily_reports').update({ closed_at: null, closed_by: null, end_state: null, end_pct: null }).eq('id', id))
@@ -135,6 +147,14 @@ export async function setRequestStatus(id, status, responseNote, uid, admin) {
   if (admin) { patch.decided_by = uid; patch.decided_at = new Date().toISOString() }
   must(await supabase.from('track_material_requests').update(patch).eq('id', id))
 }
+
+// --- snags ---
+export async function listSnags(projectId) {
+  return must(await supabase.from('track_snags').select('*').eq('project_id', projectId).order('created_at'))
+}
+export const addSnag = async (s) => must(await supabase.from('track_snags').insert(s).select().single())
+export const updateSnag = async (id, s) => must(await supabase.from('track_snags').update({ ...s, updated_at: new Date().toISOString() }).eq('id', id))
+export const deleteSnag = async (id) => must(await supabase.from('track_snags').delete().eq('id', id))
 
 // --- members ---
 export async function listMembers() {

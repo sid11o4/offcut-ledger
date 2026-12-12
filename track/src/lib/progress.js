@@ -1,21 +1,28 @@
 // Progress maths, unchanged from the previous tracker (and mirrored in SQL by track_item_progress).
-// A category is { weight, hasPolish, tasks: [{ name, points }] }.
-// Item % = sum(task points * done%) / sum(points); polish (when on) adds a task worth base/9.
+// A category is { weight, hasPolish, tasks: [{ name, points }] }. An item can add its own tasks
+// (extra: [{ id, name, points }]) after the category's. Task order: category, item's own, polish.
+// Item % = sum(task points * done%) / sum(points); polish (when on) adds a task worth base/9 of the category tasks.
 // Item weight = sqft * category weight. Room and overall % are weight-averaged.
 
-export function activeTasks(cat, polish) {
+export function activeTasks(cat, polish, extra = []) {
   if (!cat) return []
-  const tasks = (cat.tasks || []).map((t) => ({ name: t.name, pts: Number(t.points) || 0, isPolish: false }))
-  if (cat.hasPolish && polish === 'Yes') {
-    const base = tasks.reduce((s, t) => s + t.pts, 0)
-    tasks.push({ name: 'Polish / paint', pts: base / 9, isPolish: true })
-  }
+  const tasks = (cat.tasks || []).map((t, i) => ({ name: t.name, pts: Number(t.points) || 0, isPolish: false, key: `c${i}` }))
+  const base = tasks.reduce((s, t) => s + t.pts, 0)
+  for (const x of extra || []) tasks.push({ name: x.name, pts: Number(x.points) || 0, isPolish: false, isCustom: true, key: `x${x.id}` })
+  if (cat.hasPolish && polish === 'Yes') tasks.push({ name: 'Polish / paint', pts: base / 9, isPolish: true, key: 'polish' })
   return tasks
 }
 
+// Carries saved progress across a change to an item's task list (its own tasks added or removed,
+// polish toggled), matching tasks by identity. Category tasks match by position, as before.
+export function remapProgress(oldTasks, newTasks, progress = []) {
+  const byKey = new Map(oldTasks.map((t, i) => [t.key, Number(progress[i]) || 0]))
+  return newTasks.map((t) => byKey.get(t.key) ?? 0)
+}
+
 // progress: array of 0-100 per task, same order as activeTasks. Returns 0..1.
-export function itemPct(cat, polish, progress = []) {
-  const tasks = activeTasks(cat, polish)
+export function itemPct(cat, polish, progress = [], extra = []) {
+  const tasks = activeTasks(cat, polish, extra)
   const total = tasks.reduce((s, t) => s + t.pts, 0)
   if (!total) return 0
   const done = tasks.reduce((s, t, i) => s + (t.pts * (Number(progress[i]) || 0)) / 100, 0)
@@ -62,7 +69,7 @@ export function dayChanges(items, startState) {
   const completed = []
   for (const it of items) {
     const before = startState[it.id] || []
-    const tasks = activeTasks(it.cat, it.polish)
+    const tasks = activeTasks(it.cat, it.polish, it.extra)
     tasks.forEach((t, i) => {
       const a = Number(before[i]) || 0
       const b = Number(it.progress[i]) || 0

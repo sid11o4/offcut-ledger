@@ -1,6 +1,7 @@
 // Builds the data behind the printable daily reports (client-facing and internal).
 // Pure: takes the plan, the day's report row and extras, returns plain numbers and lists.
-import { activeTasks, itemPct, itemWeight, weighted } from './progress'
+import { activeTasks, itemPct, itemWeight, localDateKey, weighted } from './progress'
+import { snagDue, snagWhere, sortSnags } from './snags'
 
 const num = (v) => Number(v) || 0
 
@@ -9,8 +10,8 @@ function roomProgress(plan, startState, nowOf) {
   const rows = plan.items.map((i) => ({
     roomId: i.roomId,
     weight: itemWeight(i.cat, i.sqft),
-    start: itemPct(i.cat, i.polish, startState[i.id] || []),
-    now: itemPct(i.cat, i.polish, nowOf(i)),
+    start: itemPct(i.cat, i.polish, startState[i.id] || [], i.extra),
+    now: itemPct(i.cat, i.polish, nowOf(i), i.extra),
   }))
   const pick = (list, key) => weighted(list.map((r) => ({ pct: r[key], weight: r.weight })))
   return {
@@ -26,7 +27,7 @@ function roomProgress(plan, startState, nowOf) {
 }
 
 // report: a track_daily_reports row. dayNumber: 1-based count of report days up to this one.
-export function buildReport({ project, plan, report, dayNumber = null, photos = [], requests = [] }) {
+export function buildReport({ project, plan, report, dayNumber = null, photos = [], requests = [], snags = [] }) {
   const closed = Boolean(report.closed_at)
   const startState = report.start_state || {}
   const endState = report.end_state || {}
@@ -43,7 +44,7 @@ export function buildReport({ project, plan, report, dayNumber = null, photos = 
   for (const it of hasSnapshot ? plan.items : []) {
     const before = startState[it.id] || []
     const after = nowOf(it)
-    const tasks = activeTasks(it.cat, it.polish)
+    const tasks = activeTasks(it.cat, it.polish, it.extra)
       .map((t, i) => ({ name: t.name, from: num(before[i]), to: num(after[i]) }))
       .filter((t) => t.from !== t.to)
     if (!tasks.length) continue
@@ -55,8 +56,8 @@ export function buildReport({ project, plan, report, dayNumber = null, photos = 
       id: it.id,
       title: it.title.trim(),
       category: it.cat?.name || '',
-      start: itemPct(it.cat, it.polish, before),
-      now: itemPct(it.cat, it.polish, after),
+      start: itemPct(it.cat, it.polish, before, it.extra),
+      now: itemPct(it.cat, it.polish, after, it.extra),
       tasks,
     })
   }
@@ -95,7 +96,18 @@ export function buildReport({ project, plan, report, dayNumber = null, photos = 
     tomorrow: parsePlan(report.next_day_plan),
     photos,
     openRequests: requests.filter((r) => ['requested', 'approved'].includes(r.status)),
+    snags: snagsOn(snags, plan, report.report_date),
   }
+}
+
+// Snags as they stood on the report's day: open ones (as of that day) by deadline, and those closed that day.
+function snagsOn(list, plan, date) {
+  const closedOn = (s) => s.done_at && localDateKey(new Date(s.done_at))
+  const row = (s) => ({ id: s.id, title: s.title, deadline: s.deadline, ...snagWhere(s, plan), due: snagDue({ ...s, done_at: null }, date) })
+  const existed = list.filter((s) => localDateKey(new Date(s.created_at)) <= date)
+  const open = sortSnags(existed.filter((s) => !s.done_at || closedOn(s) > date).map((s) => ({ ...s, done_at: null }))).map(row)
+  const closed = existed.filter((s) => closedOn(s) === date).map(row)
+  return { open, closed, overdue: open.filter((s) => s.due.state === 'overdue').length }
 }
 
 // "Site day N": how many report days exist up to and including this date.
@@ -165,7 +177,7 @@ export function planTaskOptions(plan) {
     items: plan.items.filter((i) => i.roomId === r.id).map((i) => ({
       id: i.id,
       item: i.title.trim(),
-      tasks: activeTasks(i.cat, i.polish)
+      tasks: activeTasks(i.cat, i.polish, i.extra)
         .map((t, k) => ({ name: t.name, done: num(i.progress[k]), line: planLine({ task: t.name, item: i.title, room: r.name }) }))
         .filter((t) => t.done < 100),
     })).filter((i) => i.tasks.length),
