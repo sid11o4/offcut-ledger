@@ -74,7 +74,7 @@ const EXTRACT_SCHEMA = {
           rate_inclusive: { type: 'number', description: 'The rate for this line exactly as printed in the rate column (before any line discount). See rate_includes_gst.' },
           rate_includes_gst: { type: 'boolean', description: 'true if the printed rate already includes GST (MRP / inclusive); false if the document adds tax separately at the bottom (IGST/CGST/SGST) so the printed rate is before tax. FORMGRID slips are always true.' },
           discount_percent: { type: ['number', 'null'], description: 'The line discount percentage printed for this line (a DISC / Disc % column). Null if the line has none. Do not apply it yourself.' },
-          gst_percent: { type: 'number', description: 'The GST % for this line (0, 5, 12, 18, or whatever is written).' },
+          gst_percent: { type: 'number', description: 'The GST % for this line exactly as printed or derived from a printed tax summary. 0 when the document shows no tax. NEVER assume 18.' },
           material_match: { type: ['string', 'null'], description: 'For a material line: the EXACT name (character-for-character) from the known inventory item list, only if confident this is the same product under a different term. Otherwise null.' },
           material_confidence: { type: 'number', description: '0-1 confidence that material_match is the same product (0 if material_match is null).' },
           cost_head: {
@@ -101,6 +101,7 @@ const EXTRACT_SCHEMA = {
     },
     amount_in_words: { type: ['string', 'null'] },
     grand_total: { type: ['number', 'null'], description: 'The final amount payable, after any discount.' },
+    tax_total: { type: ['number', 'null'], description: 'The total GST / IGST / CGST+SGST amount printed on the document. Null or 0 if the document shows no tax at all.' },
     discount: { type: ['number', 'null'], description: 'Total discount deducted at the bottom of the document, as a positive number. Null if none.' },
     remarks: { type: ['string', 'null'] },
   },
@@ -125,7 +126,7 @@ async function callAnthropic(apiKey: string, body: unknown): Promise<any> {
 }
 
 // deno-lint-ignore no-explicit-any
-async function extractBill(apiKey: string, mimeType: string, fileBase64: string, prompt: string): Promise<any> {
+async function extractBill(apiKey: string, mimeType: string, fileBase64: string, prompt: string, extra?: string): Promise<any> {
   // A PDF goes in as a 'document' block so every page of a multi-page scan is read.
   const fileBlock = mimeType === 'application/pdf'
     ? { type: 'document', source: { type: 'base64', media_type: mimeType, data: fileBase64 } }
@@ -145,7 +146,7 @@ async function extractBill(apiKey: string, mimeType: string, fileBase64: string,
         // The prompt (with the known lists) is cached; it comes before the file so the cache can be reused.
         { type: 'text', text: prompt, cache_control: { type: 'ephemeral' } },
         fileBlock,
-        { type: 'text', text: 'Call extract_bill_slip with everything found on the slip.' },
+        { type: 'text', text: (extra ? extra + '\n\n' : '') + 'Call extract_bill_slip with everything found on the slip.' },
       ],
     }],
   })
@@ -162,14 +163,14 @@ function vendorBillPrompt(isPdf: boolean, suppliers: string[], projects: string[
 
 Read the supplier's name, GSTIN, phone and address from the vendor's own letterhead. Never copy the FORMGRID company's details into the supplier fields.
 Read the bill or invoice number and the bill date (as an ISO YYYY-MM-DD date) into bill_number and bill_date.
-Read every line item: description verbatim, quantity, unit, rate, GST % and the line amount. Report rate_inclusive exactly as printed in the rate column, and do not compute anything yourself. If the table has a discount column (DISC, Disc %, Discount), report each line's percentage in discount_percent: the printed rate is the price BEFORE that discount and the amount column is after it. Set rate_includes_gst false when tax is added separately at the bottom (IGST, CGST, SGST) and true when the rate already includes it. If lines carry no GST % column, set gst_percent from the tax summary (total tax divided by the amount before tax, e.g. 9,475.44 on 52,641.32 is 18). Use null for anything blank or illegible.
+Read every line item: description verbatim, quantity, unit, rate, GST % and the line amount. Report rate_inclusive exactly as printed in the rate column, and do not compute anything yourself. If the table has a discount column (DISC, Disc %, Discount), report each line's percentage in discount_percent: the printed rate is the price BEFORE that discount and the amount column is after it. Set rate_includes_gst false when tax is added separately at the bottom (IGST, CGST, SGST) and true when the rate already includes it. If lines carry no GST % column, set gst_percent from the tax summary (total tax divided by the amount before tax, e.g. 9,475.44 on 52,641.32 is 18). If the document prints no tax at all, gst_percent is 0 and tax_total is null: never assume 18. Report tax_total as printed. Before answering, check that quantities x rates (less discounts, plus any separate tax) equal the printed grand total, and re-read any line that does not. Use null for anything blank or illegible.
 Report grand_total as printed (after discount) and any discount as a positive number in discount. The document may be a quotation or price list with no bill number, date or vendor name: report those as null and still read every line (an MRP column is the rate). Leave payments empty unless the document shows payments already made.
 Assign each line its cost_head from what the line is (a material line is raw_boards, skins, edgeband, adhesives, hardware or other; freight is transport; anything else that is not material or labour is miscellaneous; a labour line is factory_labour, site_labour or employee_salary), and item_type as material or labour.
 
 Known suppliers (supplier_match must be an exact copy from this list, or null):
 ${list(suppliers)}
 
-Known Design Build projects (project_match only if the document names one exactly from this list, otherwise null):
+Known Design Build projects (project_match must be the closest name from this list even if spelled differently; null only if the document names a clearly different project or none):
 ${list(projects)}
 
 Known inventory items (for each MATERIAL line, material_match must be an exact copy from this list, or null, with your genuine confidence that it is the same product):
@@ -196,18 +197,20 @@ Deno.serve(async (req) => {
     return json({ error: 'ANTHROPIC_API_KEY is not set on this project. Add it under Supabase dashboard -> Edge Functions -> Secrets.' }, 500)
   }
 
-  let body: { bill_id?: string; kind?: string }
+  let body: { bill_id?: string; kind?: string; rescan?: boolean }
   try { body = await req.json() } catch { return json({ error: 'Invalid JSON body.' }, 400) }
   const billId = String(body.bill_id ?? '')
   const vendorMode = body.kind === 'vendor'
+  const rescan = body.rescan === true
   if (!billId) return json({ error: 'bill_id is required.' }, 400)
 
   const admin = createClient(url, serviceKey)
 
   const { data: bill, error: billErr } = await admin.from('supplier_bills').select('*').eq('id', billId).single()
   if (billErr || !bill) return json({ error: 'Bill not found.' }, 404)
-  if (bill.created_by !== caller.id) return json({ error: 'You can only extract a bill you uploaded.' }, 403)
+  if (!rescan && bill.created_by !== caller.id) return json({ error: 'You can only extract a bill you uploaded.' }, 403)
   if (!bill.scan_image_path) return json({ error: 'This bill has no scanned image.' }, 400)
+  if (rescan && bill.status !== 'pending_review') return json({ error: 'Only a bill still in review can be rescanned.' }, 400)
 
   try {
     const { data: fileBlob, error: dlErr } = await admin.storage.from('scan-uploads').download(bill.scan_image_path)
@@ -222,7 +225,7 @@ Deno.serve(async (req) => {
 
     const [{ data: suppliers }, { data: projects }, { data: items }] = await Promise.all([
       admin.from('suppliers').select('id, name').eq('active', true),
-      admin.from('design_projects').select('id, name'),
+      admin.rpc('design_projects_with_expenses').then(async ({ data: ids }) => await admin.from('design_projects').select('id, name').in('id', (ids as string[] | null)?.length ? (ids as string[]) : ['00000000-0000-0000-0000-000000000000'])),
       admin.from('inventory_items').select('id, name').eq('active', true),
     ])
     const supplierIdMap = new Map((suppliers || []).map((s: { id: string; name: string }) => [s.name, s.id]))
@@ -242,7 +245,7 @@ If the supplier is not on the known list, still read supplier_text exactly as wr
 Known suppliers (match supplier_text against this list; supplier_match must be an exact copy from here or null):
 ${[...supplierIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}
 
-Known Design Build projects (match project_text against this list; project_match must be an exact copy from here or null):
+Known Design Build projects (match project_text against this list; project_match must be the CLOSEST name from here, even if spelled differently, or null only when the document clearly names a different project):
 ${[...projectIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}
 
 Known inventory items (for each MATERIAL line, match its description against this list even when the wording differs -- e.g. "18mm MR Ply" and "Century Ply 18mm Marine Grade" can be the same product. material_match must be an exact copy from this list or null, with your genuine confidence 0-1 that it's the same product, not just a similar one):
@@ -252,12 +255,27 @@ ${[...itemIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}`
       ? vendorBillPrompt(isPdf, [...supplierIdMap.keys()], [...projectIdMap.keys()], [...itemIdMap.keys()])
       : slipPrompt
 
-    const extracted = await extractBill(apiKey, mimeType, fileBase64, prompt)
+    let extracted = await extractBill(apiKey, mimeType, fileBase64, prompt)
+    // A rescan means the first reading had a mistake. Read it again from scratch knowing that, then check the
+    // second reading against the document line by line and correct it.
+    if (rescan) {
+      const { data: prevLines } = await admin.from('supplier_bill_items')
+        .select('description, quantity, unit_text, rate_inclusive, gst_percent').eq('bill_id', billId).order('sort_order')
+      const prevSummary = JSON.stringify({
+        bill_number: bill.internal_bill_number, bill_date: bill.bill_date, supplier: bill.supplier_text,
+        stored_total: bill.grand_total, previous_lines: prevLines ?? [], previous_remarks: bill.remarks,
+      })
+      const deep = `DEEP RESCAN. The person checking this bill says the earlier scan of it contained a mistake (wrong lines, quantities, rates, GST, discount, total, bill number or date). Do not trust it: here is what it stored, only so you know what to doubt -- ${prevSummary}\nRead the document again from scratch, slowly, in this order: (1) every printed column header and what each column means; (2) every line, digit by digit, including handwriting, with its quantity, unit, rate, discount and amount column; (3) the tax summary, discount, round-off and the printed grand total. Do not skip, merge or invent lines. Check that the lines (less discounts, plus any separately printed tax) add up to the printed grand total, and if they do not, re-read the lines until they do or until you are sure which figure on the document is unreadable.`
+      extracted = await extractBill(apiKey, mimeType, fileBase64, prompt, deep)
+      const verify = `VERIFY. This is a first reading of the document: ${JSON.stringify(extracted)}\nCompare it to the document line by line and correct every difference (missing or extra lines, quantities, units, rates, discount %, GST, totals, bill number, date, supplier). Make sure the lines add up to the printed grand total. Report the corrected full extraction.`
+      extracted = await extractBill(apiKey, mimeType, fileBase64, prompt, verify)
+    }
 
     // A vendor bill can be a quotation, price list or estimate with no bill number or vendor name, so in
     // vendor mode whatever was read is kept and the missing details are filled in by hand in review.
     const expected = vendorMode ? 'vendor_bill' : 'formgrid_slip'
     if (!vendorMode && extracted.document_type !== expected) {
+      if (rescan) return json({ error: 'This does not read as a FORMGRID Bill / Payment Slip, so the bill was left as it was.' }, 422)
       await admin.from('supplier_bills').delete().eq('id', billId)
       return json({
         error: vendorMode
@@ -266,25 +284,29 @@ ${[...itemIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}`
       })
     }
 
+    // The rescan succeeded, so the old reading's lines and payments are replaced by the new one.
+    if (rescan) {
+      const { error: delItemsErr } = await admin.from('supplier_bill_items').delete().eq('bill_id', billId)
+      if (delItemsErr) throw new Error(`Could not clear the old lines: ${delItemsErr.message}`)
+      const { error: delPayErr } = await admin.from('supplier_bill_payments').delete().eq('bill_id', billId)
+      if (delPayErr) throw new Error(`Could not clear the old payments: ${delPayErr.message}`)
+      await admin.from('supplier_bills').update({ remarks: null }).eq('id', billId)
+    }
+
     const supplierId = extracted.supplier_match ? supplierIdMap.get(extracted.supplier_match) ?? null : null
-    // A project name that is on file is used. A new name is created as a Design Build project under
-    // that name, so the bill is never left without a project just because the project was not set up yet.
+    // The project is matched only against projects that already have expenses, closest name first. A name that
+    // matches none is NOT turned into a new project: it is kept as project_text for the auditor to decide
+    // whether it is an existing project or a new one.
     const projectName = String(extracted.project_text ?? '').trim()
     const isPlaceholder = projectName.length < 2 || /^(na|n\/a|none|nil|-+)$/i.test(projectName)
+    const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, '')
     let designProjectId: string | null = extracted.project_match ? projectIdMap.get(extracted.project_match) ?? null : null
     if (!designProjectId && !isPlaceholder) {
-      const existing = [...projectIdMap.entries()].find(([n]) => n.trim().toLowerCase() === projectName.toLowerCase())
-      if (existing) {
-        designProjectId = existing[1]
-      } else {
-        const { data: created, error: createErr } = await admin.from('design_projects')
-          .insert({ code: `DP-${crypto.randomUUID().slice(0, 6).toUpperCase()}`, name: projectName, created_by: caller.id })
-          .select('id, name').single()
-        if (createErr) throw new Error(`Could not create the project "${projectName}": ${createErr.message}`)
-        designProjectId = created.id
-        projectIdMap.set(created.name, created.id)
-      }
+      const want = norm(projectName)
+      const hit = [...projectIdMap.entries()].find(([n]) => { const k = norm(n); return k && (k === want || (want.length >= 4 && (k.includes(want) || want.includes(k)))) })
+      if (hit) designProjectId = hit[1]
     }
+    const unmatchedProjectText = !designProjectId && !isPlaceholder ? projectName : null
 
     const fieldConfidence = {
       bill_number: extracted.bill_number_confidence ?? null,
@@ -329,32 +351,62 @@ ${[...itemIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}`
         quantity: num(l.quantity) > 0 ? num(l.quantity) : 1,
         rate_inclusive: Math.max(0, num(l.rate_inclusive)),
         gst_percent: Math.max(0, num(l.gst_percent)),
-      }))
-      // The printed rate is before the line discount and, on many quotations, before tax. Store the net
-      // GST-inclusive rate so quantity x rate matches the document's amount column.
-      .map((l) => {
-        const raw = l as unknown as { discount_percent?: unknown; rate_includes_gst?: unknown }
-        const disc = Math.min(100, Math.max(0, num(raw.discount_percent)))
-        const net = l.rate_inclusive * (1 - disc / 100)
-        const inclusive = raw.rate_includes_gst !== false
-        return { ...l, rate_inclusive: Math.round((inclusive ? net : net * (1 + l.gst_percent / 100)) * 10000) / 10000 }
-      }) as unknown as Array<{
+      })) as unknown as Array<{
       description: string; item_type: 'material' | 'labour'; unit_text?: string | null
       quantity: number; rate_inclusive: number; gst_percent: number
       material_match?: string | null; material_confidence?: number; cost_head?: string | null
     }>
 
-    // A bill-level discount is spread across the lines in proportion, so the bill's total is the net
-    // amount payable (the schema has no negative lines).
+    // The printed rate is before the line discount and, on many quotations, before tax. Rather than trust
+    // one reading (and never assume GST), try each plausible reading of the tax and keep the first whose
+    // lines add up to the bill's printed total: as read, then the rate is already the final price (with
+    // or without the GST split), then one flat GST rate added on top. Nothing matching = keep as read and warn.
     const discount = num(extracted.discount)
-    const gross = lineItems.reduce((t, l) => t + l.quantity * l.rate_inclusive, 0)
-    // If the lines (after their own discounts) already add up to the printed total, the discount was line-level and is not applied again.
     const printedTotal = num(extracted.grand_total)
-    const alreadyNet = printedTotal > 0 && Math.abs(gross - printedTotal) / printedTotal < 0.01
-    if (discount > 0 && gross > discount && !alreadyNet) {
-      const f = (gross - discount) / gross
-      lineItems = lineItems.map((l) => ({ ...l, rate_inclusive: Math.round(l.rate_inclusive * f * 10000) / 10000 }))
+    const taxPrinted = num((extracted as { tax_total?: unknown }).tax_total) > 0
+    const R4 = (n: number) => Math.round(n * 10000) / 10000
+    type L = (typeof lineItems)[number]
+    const netOf = (l: L) => {
+      const d = Math.min(100, Math.max(0, num((l as unknown as { discount_percent?: unknown }).discount_percent)))
+      return l.rate_inclusive * (1 - d / 100)
     }
+    const incl = (l: L) => (l as unknown as { rate_includes_gst?: unknown }).rate_includes_gst !== false
+    type Variant = { name: string; rate: (l: L) => number; gst: (l: L) => number }
+    const variants: Variant[] = [
+      { name: 'as read', rate: (l) => netOf(l) * (incl(l) ? 1 : 1 + l.gst_percent / 100), gst: (l) => l.gst_percent },
+    ]
+    const noTax: Variant = { name: 'rate is final, no GST on the bill', rate: (l) => netOf(l), gst: () => 0 }
+    const finalIncl: Variant = { name: 'rate already includes the printed GST', rate: (l) => netOf(l), gst: (l) => l.gst_percent }
+    variants.push(...(taxPrinted ? [finalIncl, noTax] : [noTax, finalIncl]))
+    for (const rate of [5, 12, 18, 28]) variants.push({ name: `GST ${rate}% added on top`, rate: (l) => netOf(l) * (1 + rate / 100), gst: () => rate })
+    const totalOf = (v: Variant) => lineItems.reduce((t, l) => t + l.quantity * R4(v.rate(l)), 0)
+    const tol = Math.max(1, printedTotal * 0.002)
+    let chosen = variants[0]
+    let applyDiscount = false
+    let warning: string | null = null
+    if (printedTotal > 0 && lineItems.length) {
+      let found = false
+      for (const v of variants) {
+        const t = totalOf(v)
+        if (Math.abs(t - printedTotal) <= tol) { chosen = v; found = true; break }
+        if (discount > 0 && Math.abs(t - discount - printedTotal) <= tol) { chosen = v; applyDiscount = true; found = true; break }
+      }
+      if (!found) {
+        const t = totalOf(variants[0])
+        applyDiscount = discount > 0
+        warning = `Total does not match: the lines add up to ${(t - (applyDiscount ? discount : 0)).toFixed(2)} but the bill's printed total is ${printedTotal.toFixed(2)} (difference ${(t - (applyDiscount ? discount : 0) - printedTotal).toFixed(2)}). Check quantities, rates, discount and GST against the bill.`
+      } else if (chosen !== variants[0]) {
+        warning = `GST adjusted so the lines match the printed total: ${chosen.name}. Check it is right.`
+      }
+    } else if (printedTotal <= 0 && discount > 0) applyDiscount = true
+    lineItems = lineItems.map((l) => ({ ...l, rate_inclusive: R4(chosen.rate(l)), gst_percent: chosen.gst(l) }))
+    // A bill-level discount is spread across the lines in proportion, so the stored total is the net amount payable.
+    const gross = lineItems.reduce((t, l) => t + l.quantity * l.rate_inclusive, 0)
+    if (applyDiscount && discount > 0 && gross > discount) {
+      const f = (gross - discount) / gross
+      lineItems = lineItems.map((l) => ({ ...l, rate_inclusive: R4(l.rate_inclusive * f) }))
+    }
+    if (warning) await admin.from('supplier_bills').update({ remarks: [extracted.remarks, `[Scan check] ${warning}`].filter(Boolean).join('\n') }).eq('id', billId)
 
     const prepared = lineItems.map((li, i) => {
       const matchedItemId = li.material_match ? itemIdMap.get(li.material_match) ?? null : null
@@ -416,7 +468,7 @@ ${[...itemIdMap.keys()].map((n) => `- ${n}`).join('\n') || '(none on file)'}`
       })))
     }
 
-    return json({ ok: true, line_items: lineItems.length, payments: payments.length, grand_total: extracted.grand_total ?? null })
+    return json({ ok: true, warning, line_items: lineItems.length, payments: payments.length, grand_total: extracted.grand_total ?? null })
   } catch (e) {
     const message = e instanceof Error ? e.message : (e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : JSON.stringify(e))
     console.error('extract-supplier-bill-scan failed for bill', billId, ':', message)

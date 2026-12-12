@@ -16,6 +16,8 @@ const MATERIAL_HEADS = [
 ]
 const LABOUR_HEADS = [['factory_labour', 'Factory Labour'], ['site_labour', 'Site Labour'], ['employee_salary', 'Employee Salary']]
 const COST_HEADS = [...MATERIAL_HEADS, ...LABOUR_HEADS]
+// Freight and other charges are not stock: they are costed to the project but never posted to inventory.
+const NON_STOCK_HEADS = ['transport', 'miscellaneous']
 
 const ANNEX_KINDS = [['vendor_bill', 'Vendor bill'], ['gst_invoice', 'GST invoice'], ['other', 'Other']]
 
@@ -165,6 +167,7 @@ export default function BillAuditQueue() {
     const { data: fnResult, error: fnErr } = await supabase.functions.invoke('extract-supplier-bill-scan', { body: { bill_id: bill.id, kind } })
     if (fnErr) throw new Error(fnResult?.error || fnErr.message)
     if (fnResult?.error) throw new Error(fnResult.error)
+    if (fnResult?.warning) toast.error(`${bill.internal_bill_number}: ${fnResult.warning}`)
     // The AI then proposes an inventory match for each material line; the auditor confirms them in review.
     if (kind === 'vendor') try { await supabase.functions.invoke('match-bill-items', { body: { bill_id: bill.id } }) } catch { /* matching can be run again from the bill */ }
     // A vendor bill's amount is owed to the vendor on credit until it is paid.
@@ -204,9 +207,11 @@ export default function BillAuditQueue() {
         const { data, error } = await supabase.functions.invoke('analyze-bill-pages', { body: { path: tmp, page_count: count } })
         if (error || data?.error) throw new Error(data?.error || error.message)
         groups = data.groups
+        if (!Array.isArray(groups) || !groups.length) throw new Error('no grouping returned')
       } catch (err) {
-        toast.error(`${file.name}: could not tell its ${count} pages apart (${err.message || err}); kept as one bill.`)
-        return [file]
+        // If the AI cannot say which pages belong together, every page becomes its own bill (the auditor can merge by hand).
+        toast.error(`${file.name}: could not group its ${count} pages (${err.message || err}); splitting into one bill per page.`)
+        groups = eachPage(count)
       } finally {
         if (tmp) supabase.storage.from('scan-uploads').remove([tmp])
       }
@@ -503,6 +508,21 @@ function AuditPanel({ billId, onDone }) {
   const suppliersQ = useSuppliers()
   const projectsQ = useDesignProjects()
   const [saving, setSaving] = useState(false)
+  // Only projects that already have an expense are offered; a new one is added from the picker itself.
+  const withExpensesQ = useQuery({
+    queryKey: ['design_projects_with_expenses'],
+    queryFn: async () => { const { data, error } = await supabase.rpc('design_projects_with_expenses'); if (error) throw error; return data || [] },
+  })
+  async function createProject(name) {
+    const clean = String(name || '').trim()
+    if (clean.length < 2) { toast.error('Enter a project name.'); return null }
+    const { data, error } = await supabase.from('design_projects').insert({ code: `DP-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, name: clean }).select('id').single()
+    if (error) { toast.error(error.message); return null }
+    toast.success(`Project "${clean}" added.`)
+    qc.invalidateQueries({ queryKey: ['design_projects'] })
+    qc.invalidateQueries({ queryKey: ['design_projects_with_expenses'] })
+    return data.id
+  }
 
   const billQ = useQuery({
     queryKey: ['supplier_bill', billId],
@@ -612,6 +632,9 @@ function AuditPanel({ billId, onDone }) {
     },
   }).data
 
+  const expenseIds = new Set(withExpensesQ.data || [])
+  const inUseIds = new Set([billQ.data?.design_project_id, ...(itemsLineQ.data || []).map((l) => l.design_project_id)].filter(Boolean))
+  const pickableProjects = (projectsQ.data || []).filter((p) => expenseIds.has(p.id) || inUseIds.has(p.id))
   const totalAllocated = (paymentsQ.data || []).reduce((s, p) => s + Number(p.allocated_amount), 0)
   // The bill's own total leaves out lines that pay vendor credit, but their payment is still made through it.
   const creditLinesTotal = (itemsLineQ.data || []).filter((l) => l.pays_vendor_credit).reduce((sum, l) => sum + Number(l.total_amount || 0), 0)
@@ -646,6 +669,31 @@ function AuditPanel({ billId, onDone }) {
     toast.info('Flagged — left in the queue.')
     onDone()
   }, [billId, billQ.data, toast, onDone])
+
+  async function rescanBill() {
+    if (saving) return
+    if (!window.confirm('Rescan this bill deeply? It is read again from the scan, checked line by line against the printed total, and its lines and payment rows are replaced. Edits you made to those lines are lost.')) return
+    setSaving(true)
+    try {
+      const kind = billQ.data?.bill_source === 'vendor' ? 'vendor' : 'slip'
+      const { data, error } = await supabase.functions.invoke('extract-supplier-bill-scan', { body: { bill_id: billId, kind, rescan: true } })
+      if (error || data?.error) throw new Error(data?.error || error.message)
+      if (kind === 'vendor') {
+        try { await supabase.functions.invoke('match-bill-items', { body: { bill_id: billId } }) } catch { /* can be run again */ }
+        const { data: scanned } = await supabase.from('supplier_bills').select('grand_total').eq('id', billId).single()
+        const total = Number(scanned?.grand_total || 0)
+        if (total > 0) await supabase.from('supplier_bill_payments').insert({ bill_id: billId, mode: 'credit', allocated_amount: total, created_by: profile.id })
+      }
+      if (data?.warning) toast.error(data.warning)
+      else toast.success('Rescanned — check the lines below.')
+      qc.invalidateQueries({ queryKey: ['supplier_bill', billId] })
+      qc.invalidateQueries({ queryKey: ['supplier_bills_queue'] })
+      qc.invalidateQueries()
+    } catch (err) {
+      toast.error(`Rescan failed: ${err.message || err}`)
+    }
+    setSaving(false)
+  }
 
   async function deleteBill() {
     if (!window.confirm('Permanently delete this bill and its line items and payments? This cannot be undone.')) return
@@ -741,9 +789,29 @@ function AuditPanel({ billId, onDone }) {
             <Field label="Project (or the Design Build company)">
               <Select value={b.design_project_id || ''} onChange={(e) => patchBill({ design_project_id: e.target.value || null })}>
                 <option value="">Design Build company (no project)</option>
-                {(projectsQ.data || []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                {pickableProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </Select>
+              <button type="button" className="btn-ghost text-xs mt-1" onClick={async () => {
+                const id = await createProject(window.prompt('Name of the new project'))
+                if (id) patchBill({ design_project_id: id })
+              }}>+ New project</button>
             </Field>
+            {!b.design_project_id && b.project_text && (
+              <div className="rounded-md border border-ink-200 bg-ink-50 p-2.5 text-sm space-y-2">
+                <p>The bill names a project <b>"{b.project_text}"</b>, but it matches none of the projects that already have expenses. Is it one of the others, or a new project?</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select className="w-auto py-1 text-xs" value="" onChange={(e) => e.target.value && patchBill({ design_project_id: e.target.value })}>
+                    <option value="">Pick an existing project…</option>
+                    {(projectsQ.data || []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </Select>
+                  <button type="button" className="btn-secondary text-xs" onClick={async () => {
+                    const id = await createProject(b.project_text)
+                    if (id) patchBill({ design_project_id: id })
+                  }}>Create "{b.project_text}" as a new project</button>
+                  <button type="button" className="btn-ghost text-xs" onClick={() => patchBill({ project_text: null })}>Company level / ignore</button>
+                </div>
+              </div>
+            )}
             <Field label="Expense nature (indicative — follows the line items)">
               <Select value={b.expense_nature} onChange={(e) => patchBill({ expense_nature: e.target.value })}>
                 <option value="material">Material</option><option value="labour">Labour</option><option value="both">Both</option>
@@ -787,7 +855,7 @@ function AuditPanel({ billId, onDone }) {
           {!itemsLineQ.data?.length ? <EmptyState title="No line items extracted" /> : (
             <div className="space-y-2">
               {itemsLineQ.data.map((li) => (
-                <LineItemRow key={li.id} item={li} suggestions={(suggestionsQ.data || []).filter((s) => s.supplier_bill_item_id === li.id)} billId={billId} formgrid={b.bill_source === 'formgrid'} projects={projectsQ.data || []} billProjectId={b.design_project_id} />
+                <LineItemRow key={li.id} item={li} suggestions={(suggestionsQ.data || []).filter((s) => s.supplier_bill_item_id === li.id)} billId={billId} formgrid={b.bill_source === 'formgrid'} projects={pickableProjects} billProjectId={b.design_project_id} onNewProject={createProject} />
               ))}
             </div>
           )}
@@ -807,6 +875,7 @@ function AuditPanel({ billId, onDone }) {
 
         <div className="flex items-center gap-2 pt-1">
           <button className="btn-secondary" onClick={flag}>Flag issue <kbd className="ml-1 text-[10px] opacity-60">F</kbd></button>
+          <button className="btn-secondary" disabled={saving} onClick={rescanBill} title="Read this bill again from the scan, more carefully">{saving ? 'Working…' : 'Rescan'}</button>
           <button className="btn-secondary text-bad" onClick={deleteBill}>Delete bill <kbd className="ml-1 text-[10px] opacity-60">Del</kbd></button>
           <button className="btn-primary flex-1" disabled={saving} onClick={approve}>
             {saving ? 'Approving…' : 'Approve & next'} <kbd className="ml-1 text-[10px] opacity-60">⏎</kbd>
@@ -833,7 +902,7 @@ function EditCell({ label, value, onSave, type = 'text', className = '', step })
   )
 }
 
-function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [], billProjectId = null }) {
+function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [], billProjectId = null, onNewProject }) {
   const toast = useToast()
   const qc = useQueryClient()
   const itemsQ = useInventoryItems()
@@ -891,7 +960,7 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
   // The AI proposes the matching inventory item (match-bill-items); it is never applied silently: the
   // auditor confirms it and chooses which name the item keeps.
   const candidate = (() => {
-    if (formgrid || item.item_type !== 'material' || item.inventory_item_id || item.consumed_directly || skipGuess) return null
+    if (formgrid || item.item_type !== 'material' || NON_STOCK_HEADS.includes(item.cost_head) || item.inventory_item_id || item.consumed_directly || skipGuess) return null
     if (suggestion?.suggested_inventory_item_id) {
       const inv = (itemsQ.data || []).find((i) => i.id === suggestion.suggested_inventory_item_id)
       if (inv) return { inv, confidence: suggestion.confidence, suggestionId: suggestion.id }
@@ -930,9 +999,20 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
         <EditCell label="Description" className="col-span-12 sm:col-span-8" value={item.description} onSave={(v) => patch({ description: v.trim() || item.description, description_text: v.trim() || item.description })} />
         <label className="block col-span-12 sm:col-span-4">
           <span className="block text-[10px] uppercase tracking-wide text-ink-400">Type</span>
-          <Select value={item.item_type} onChange={(e) => patch({ item_type: e.target.value, cost_head: null })} className="py-1 text-sm">
+          <Select
+            value={item.item_type === 'labour' ? 'labour' : NON_STOCK_HEADS.includes(item.cost_head) ? item.cost_head : 'material'}
+            onChange={(e) => {
+              const v = e.target.value
+              if (v === 'labour') patch({ item_type: 'labour', cost_head: null, inventory_item_id: null })
+              else if (NON_STOCK_HEADS.includes(v)) patch({ item_type: 'material', cost_head: v, inventory_item_id: null })
+              else patch({ item_type: 'material', cost_head: null })
+            }}
+            className="py-1 text-sm"
+          >
             <option value="material">material</option>
             <option value="labour">labour</option>
+            <option value="transport">freight / transport</option>
+            <option value="miscellaneous">other charge</option>
           </Select>
         </label>
         <EditCell label="Qty" type="number" step="any" className="col-span-4 sm:col-span-3" value={item.quantity} onSave={(v) => num(v) > 0 ? patch({ quantity: num(v) }) : toast.error('Quantity must be more than zero.')} />
@@ -953,8 +1033,13 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
         <span className="text-xs text-ink-500">Project</span>
         <Select
           value={item.company_level ? '__company' : (item.design_project_id || '')}
-          onChange={(e) => {
+          onChange={async (e) => {
             const v = e.target.value
+            if (v === '__new') {
+              const id = onNewProject ? await onNewProject(window.prompt('Name of the new project')) : null
+              if (id) patch({ company_level: false, design_project_id: id })
+              return
+            }
             patch(v === '__company' ? { company_level: true, design_project_id: null } : { company_level: false, design_project_id: v || null })
           }}
           className="w-auto py-1 text-xs"
@@ -962,9 +1047,10 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
           <option value="">{billProjectId ? 'Same as the bill' : 'Same as the bill (company)'}</option>
           <option value="__company">Design Build company (no project)</option>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {onNewProject && <option value="__new">+ New project…</option>}
         </Select>
         {num(item.quantity) > 1 && <button type="button" className="btn-ghost text-xs px-2" onClick={() => setSplitting({ qty: '', project: '' })}>Split quantity</button>}
-        {!formgrid && item.item_type === 'material' && <>
+        {!formgrid && item.item_type === 'material' && !NON_STOCK_HEADS.includes(item.cost_head) && <>
           <span className="text-xs text-ink-500 ml-2">On approval</span>
           <Select value={item.consumed_directly ? 'consumed' : 'inventory'} onChange={(e) => patch({ consumed_directly: e.target.value === 'consumed' })} className="w-auto py-1 text-xs">
             <option value="inventory">Add to inventory</option>
@@ -1016,7 +1102,7 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
           </div>
         </div>
       )}
-      {!formgrid && item.item_type === 'material' && !item.inventory_item_id && (!candidate || skipGuess) && !picking && (
+      {!formgrid && item.item_type === 'material' && !NON_STOCK_HEADS.includes(item.cost_head) && !item.inventory_item_id && (!candidate || skipGuess) && !picking && (
         <div className="flex items-center gap-2 mt-2">
           <span className="text-xs text-ink-500">Link to inventory</span>
           <Select value={manualId} onChange={(e) => {
