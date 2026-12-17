@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { activeTasks, itemPct, itemWeight, weighted, statusLabel, localDateKey, dayChanges } from './progress'
+import { activeTasks, itemPct, itemWeight, weighted, statusLabel, localDateKey, dayChanges, remapProgress } from './progress'
 
 const panelling = { weight: 0.5, hasPolish: true, tasks: [{ name: 'Raw board', points: 50 }, { name: 'Lamination', points: 50 }] }
 const gypsum = { weight: 0.5, hasPolish: false, tasks: [{ name: 'Channel', points: 40 }, { name: 'Wiring', points: 20 }, { name: 'Board', points: 20 }, { name: 'Painting', points: 20 }] }
@@ -37,5 +37,22 @@ describe('progress maths', () => {
     const r = dayChanges(items, { a: [60, 50, 0, 0] })
     expect(r.changed).toEqual([{ itemId: 'a', item: 'Wardrobe', task: 'Channel', from: 60, to: 100 }])
     expect(r.completed).toEqual([{ item: 'Wardrobe', task: 'Channel' }])
+  })
+})
+
+describe('item own tasks', () => {
+  const own = [{ id: 'g', name: 'Profile groove', points: 20 }]
+  it('come after the category tasks and before polish, which stays base/9 of the category', () => {
+    const t = activeTasks(panelling, 'Yes', own)
+    expect(t.map((x) => x.name)).toEqual(['Raw board', 'Lamination', 'Profile groove', 'Polish / paint'])
+    expect(t[3].pts).toBeCloseTo(100 / 9)
+    expect(itemPct(panelling, 'No', [100, 100, 0], own)).toBeCloseTo(100 / 120)
+  })
+  it('keep their saved % when tasks are added, removed or polish toggles', () => {
+    const before = activeTasks(panelling, 'Yes')
+    const after = activeTasks(panelling, 'Yes', own)
+    expect(remapProgress(before, after, [100, 50, 75])).toEqual([100, 50, 0, 75])
+    expect(remapProgress(after, activeTasks(panelling, 'No', own), [100, 50, 25, 75])).toEqual([100, 50, 25])
+    expect(remapProgress(after, before, [100, 50, 25, 75])).toEqual([100, 50, 75])
   })
 })

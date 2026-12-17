@@ -120,3 +120,20 @@ describe('plan for tomorrow', () => {
     expect(planLine({ task: 'Lamination', item: 'TV panel ', room: 'Living' })).toBe('Lamination · TV panel · Living')
   })
 })
+
+describe('report snags', () => {
+  const plan = { rooms: [{ id: 'r', name: 'Kitchen' }], items: [{ id: 'i', roomId: 'r', title: 'Base unit', cat: null, polish: 'No', sqft: 0, progress: [], extra: [] }] }
+  const report = { report_date: '2026-11-28', start_state: {}, end_state: {}, closed_at: null }
+  const snags = [
+    { id: 'a', title: 'Gap', boq_item_id: 'i', room_id: 'r', deadline: '2026-11-26', done_at: null, created_at: '2026-11-20T06:00:00Z' },
+    { id: 'b', title: 'Scratch', room_id: 'r', deadline: '2026-12-01', done_at: '2026-11-28T06:00:00Z', created_at: '2026-11-20T06:00:00Z' },
+    { id: 'c', title: 'Later one', deadline: null, done_at: null, created_at: '2026-12-05T06:00:00Z' },
+  ]
+  it('lists snags open on the day, closed that day, and overdue ones', () => {
+    const r = buildReport({ project: { name: 'P' }, plan, report, snags })
+    expect(r.snags.open.map((s) => s.id)).toEqual(['a'])
+    expect(r.snags.open[0]).toMatchObject({ item: 'Base unit', room: 'Kitchen', due: { state: 'overdue', days: 2 } })
+    expect(r.snags.closed.map((s) => s.id)).toEqual(['b'])
+    expect(r.snags.overdue).toBe(1)
+  })
+})

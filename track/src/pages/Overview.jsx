@@ -1,18 +1,21 @@
 import { useEffect, useState } from 'react'
 import { Bar, Empty, Loading } from '../components/ui'
 import { pct, statusLabel, localDateKey } from '../lib/progress'
-import { getReport, listRequests } from '../lib/api'
+import { getReport, listRequests, listSnags } from '../lib/api'
+import { snagSummary } from '../lib/snags'
 
 export default function Overview({ project, data, go }) {
   const { summary, plan, loading, error } = data
   const [today, setToday] = useState(undefined)
   const [open, setOpen] = useState(0)
+  const [snags, setSnags] = useState(null)
 
   useEffect(() => {
     if (!project) return
     let live = true
     getReport(project.id, localDateKey()).then((r) => live && setToday(r)).catch(() => live && setToday(null))
     listRequests(project.id).then((r) => live && setOpen(r.filter((x) => ['requested', 'approved'].includes(x.status)).length)).catch(() => {})
+    listSnags(project.id).then((r) => live && setSnags(snagSummary(r))).catch(() => {})
     return () => { live = false }
   }, [project])
 
@@ -46,6 +49,11 @@ export default function Overview({ project, data, go }) {
           <div className="card-head"><h2>Material requests</h2></div>
           <p style={{ margin: 0 }}><b className="tnum">{open}</b> <span className="muted">open</span></p>
           <button className="btn" style={{ marginTop: 12 }} onClick={() => go('materials')}>Request material</button>
+        </section>
+        <section className="card">
+          <div className="card-head"><h2>Snags</h2><span className="spacer" />{snags?.overdue > 0 && <span className="pill pill-bad">{snags.overdue} overdue</span>}</div>
+          <p style={{ margin: 0 }}><b className="tnum">{snags?.open ?? 0}</b> <span className="muted">open{snags?.dueToday ? ` · ${snags.dueToday} due today` : ''}</span></p>
+          <button className="btn" style={{ marginTop: 12 }} onClick={() => go('snags')}>Open snag list</button>
         </section>
       </div>
 

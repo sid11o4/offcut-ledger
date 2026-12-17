@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAuth } from '../lib/auth'
-import { listRequests } from '../lib/api'
+import { listRequests, listSnags } from '../lib/api'
 import { pct, statusLabel } from '../lib/progress'
 import { buildReport, parseCaption, points, taskPhrase } from '../lib/report'
 import { Symbol } from '../components/Brand'
@@ -16,10 +16,12 @@ export default function Report({ variant: initial, project, plan, report, dayNum
   const user = useAuth()?.user
   const [variant, setVariant] = useState(initial)
   const [requests, setRequests] = useState([])
+  const [snags, setSnags] = useState([])
 
   useEffect(() => {
     let live = true
     listRequests(project.id).then((r) => live && setRequests(r)).catch(() => {})
+    listSnags(project.id).then((r) => live && setSnags(r)).catch(() => {})
     return () => { live = false }
   }, [project.id])
 
@@ -32,7 +34,7 @@ export default function Report({ variant: initial, project, plan, report, dayNum
     return () => { document.body.classList.remove('report-open'); document.title = title; window.removeEventListener('keydown', k) }
   }, [onClose])
 
-  const r = useMemo(() => buildReport({ project, plan, report, dayNumber, photos, requests }), [project, plan, report, dayNumber, photos, requests])
+  const r = useMemo(() => buildReport({ project, plan, report, dayNumber, photos, requests, snags }), [project, plan, report, dayNumber, photos, requests, snags])
   useEffect(() => {
     document.title = `${project.name} – ${variant === 'client' ? 'Site report' : 'Internal site report'} – ${report.report_date}`
   }, [project.name, variant, report.report_date])
@@ -176,6 +178,30 @@ function ClientReport({ r }) {
       </section>
       </>)}
 
+      {(r.snags.closed.length > 0 || r.snags.open.length > 0) && (
+        <section className="block">
+          <Heading>Snag list</Heading>
+          <div className="work-item snag-list">
+            <ul className="tasks">
+              {r.snags.closed.map((s) => (
+                <li key={s.id} className="done">
+                  <span className="tick" aria-hidden="true" />
+                  <span className="t-name">{s.title}{(s.item || s.room) && <span className="item-dim">{[s.item, s.room].filter(Boolean).join(' · ')}</span>}</span>
+                  <span className="t-state">Closed today</span>
+                </li>
+              ))}
+              {r.snags.open.map((s) => (
+                <li key={s.id}>
+                  <span className="tick" aria-hidden="true" />
+                  <span className="t-name">{s.title}{(s.item || s.room) && <span className="item-dim">{[s.item, s.room].filter(Boolean).join(' · ')}</span>}</span>
+                  <span className="t-state">{s.deadline ? `Target ${SHORT(s.deadline)}` : 'Open'}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      )}
+
       {r.photos.length > 0 && (
         <section className="block photos-block">
           <Heading>Site photographs</Heading>
@@ -311,6 +337,33 @@ function InternalReport({ r, who }) {
                   <td>{q.needed_by ? SHORT(q.needed_by) : '—'}</td>
                   <td className="st">{q.priority === 'urgent' ? <span className="tag bad">Urgent</span> : q.priority}</td>
                   <td className="st"><span className="tag">{q.status}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="block">
+        <Heading>Snags <Count n={r.snags.open.length} />{r.snags.overdue > 0 && <span className="tag bad">{r.snags.overdue} overdue</span>}</Heading>
+        {!r.snags.open.length && !r.snags.closed.length ? <p className="quiet">No snags logged.</p> : (
+          <table className="grid-table">
+            <thead><tr><th>Snag</th><th>Where</th><th>Deadline</th><th>Status</th></tr></thead>
+            <tbody>
+              {r.snags.open.map((s) => (
+                <tr key={s.id}>
+                  <td>{s.title}</td>
+                  <td className="dim">{[s.item, s.room].filter(Boolean).join(' · ') || '—'}</td>
+                  <td>{s.deadline ? SHORT(s.deadline) : '—'}</td>
+                  <td className="st">{s.due.state === 'overdue' ? <span className="tag bad">Overdue {s.due.days}d</span> : s.due.state === 'today' ? <span className="tag warn">Due today</span> : <span className="tag">Open</span>}</td>
+                </tr>
+              ))}
+              {r.snags.closed.map((s) => (
+                <tr key={s.id}>
+                  <td>{s.title}</td>
+                  <td className="dim">{[s.item, s.room].filter(Boolean).join(' · ') || '—'}</td>
+                  <td>{s.deadline ? SHORT(s.deadline) : '—'}</td>
+                  <td className="st"><span className="tag ok">Closed today</span></td>
                 </tr>
               ))}
             </tbody>

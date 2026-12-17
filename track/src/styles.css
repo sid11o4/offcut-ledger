@@ -109,3 +109,15 @@ textarea.input { min-height: 88px; resize: vertical; }
 .plan-item-name { font-weight: 600; font-size: 14px; padding: 4px 0; }
 .plan-task { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; min-height: 40px; cursor: pointer; }
 .plan-task input { width: 18px; height: 18px; accent-color: var(--ink-950); }
+
+/* snags */
+.snag { display: flex; align-items: flex-start; gap: 4px; }
+.snag-check { display: grid; place-items: center; width: var(--tap); height: var(--tap); flex: none; margin: -10px 0 -10px -10px; cursor: pointer; }
+.snag-check input { width: 22px; height: 22px; accent-color: var(--ink-950); cursor: pointer; }
+.snag-body { flex: 1; min-width: 0; display: grid; gap: 4px; background: none; border: 0; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.snag-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.snag.is-done .snag-title { text-decoration: line-through; text-decoration-color: var(--ink-300); color: var(--ink-500); font-weight: 500; }
+.snag-fold { width: 100%; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.snag-fold + .list { margin-top: 12px; }
+.snag-fold.card-head { margin-bottom: 0; }
+.btn-sm[aria-pressed="true"] { background: var(--ink-950); border-color: var(--ink-950); color: #fff; }

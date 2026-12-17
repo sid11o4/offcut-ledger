@@ -8,6 +8,7 @@ import Overview from './pages/Overview'
 import Plan from './pages/Plan'
 import SiteLog from './pages/SiteLog'
 import Materials from './pages/Materials'
+import Snags from './pages/Snags'
 import Admin from './pages/Admin'
 
 const store = {
@@ -48,11 +49,12 @@ function Shell({ isAdmin, signOut }) {
   const project = projects?.find((p) => p.id === projectId) || null
   const data = useProject(project?.id)
 
-  const tabs = [['overview', 'Overview'], ['plan', 'Rooms & BOQ'], ['log', 'Site log'], ['materials', 'Materials'], ...(isAdmin ? [['admin', 'Admin']] : [])]
+  const tabs = [['overview', 'Overview'], ['plan', 'Rooms & BOQ'], ['log', 'Site log'], ['snags', 'Snags'], ['materials', 'Materials'], ...(isAdmin ? [['admin', 'Admin']] : [])]
   const page = projects === null ? <Loading /> : {
     overview: <Overview project={project} data={data} go={setTab} />,
     plan: <Plan project={project} data={data} isAdmin={isAdmin} />,
     log: <SiteLog project={project} data={data} />,
+    snags: <Snags project={project} data={data} isAdmin={isAdmin} />,
     materials: <Materials project={project} isAdmin={isAdmin} />,
     admin: <Admin projects={projects} refreshProjects={refreshProjects} data={data} />,
   }[tab]
