@@ -114,6 +114,7 @@ export function useCompanyInventoryValue() {
 // invalidate (easy to get wrong, and the actual bug this fixes: none of them were).
 export function invalidateInventory(qc) {
   qc.invalidateQueries({ queryKey: ['company_inventory_value'] })
+  qc.invalidateQueries({ queryKey: ['consolidated_inventory'] })
   qc.invalidateQueries({ queryKey: ['design_projects_summary'] })
   qc.invalidateQueries({
     predicate: (q) => ['design_project_stock', 'design_project_txns', 'design_project_financials'].includes(q.queryKey[0]),

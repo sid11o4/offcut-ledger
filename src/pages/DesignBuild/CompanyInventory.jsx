@@ -24,6 +24,7 @@ export default function CompanyInventory() {
   // /design-build/inventory?project=<id> shows that project's own stock; without it, the company pool.
   const [searchParams] = useSearchParams()
   const projectId = searchParams.get('project')
+  const consolidated = !projectId && searchParams.get('view') === 'consolidated'
   const companyQ = useCompanyInventoryValue()
   const projectStockQ = useQuery({
     queryKey: ['design_project_stock_list', projectId],
@@ -138,12 +139,18 @@ export default function CompanyInventory() {
       <StockRepairBanner locationId={projectId ? projectLocQ.data : null} canOperate={canOperate} />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-5">
-        <Link to="/design-build/inventory" className={`card p-4 block hover:bg-ink-50 ${!projectId ? 'ring-2 ring-brand-600' : ''}`}>
+        <Link to="/design-build/inventory" className={`card p-4 block hover:bg-ink-50 ${!projectId && !consolidated ? 'ring-2 ring-brand-600' : ''}`}>
           <div className="text-xs text-ink-500">Company Inventory</div>
           <div className="text-2xl font-medium tnum mt-1">{money(companyTotal)}</div>
           <div className="text-xs text-ink-500 mt-1">{(companyQ.data || []).length} material{(companyQ.data || []).length === 1 ? '' : 's'} in the shared pool</div>
         </Link>
-        {(projectsQ.data || []).filter((p) => p.status !== 'completed' || p.id === projectId).map((p) => (
+        <Link to="/design-build/inventory?view=consolidated" className={`card p-4 block hover:bg-ink-50 ${consolidated ? 'ring-2 ring-brand-600' : ''}`}>
+          <div className="text-xs text-ink-500">Consolidated Inventory</div>
+          <div className="text-2xl font-medium tnum mt-1">{money(companyTotal + (projectsQ.data || []).reduce((t, p) => t + Number(p.current_inventory_value || 0), 0))}</div>
+          <div className="text-xs text-ink-500 mt-1">Company pool and every project warehouse together</div>
+        </Link>
+        {/* Only warehouses that hold stock are listed; a project with nothing in it is hidden (the open one stays). */}
+        {(projectsQ.data || []).filter((p) => (p.status !== 'completed' && Number(p.current_inventory_value || 0) !== 0) || p.id === projectId).map((p) => (
           <Link key={p.id} to={`/design-build/inventory?project=${p.id}`} className={`card p-4 hover:bg-ink-50 block ${p.id === projectId ? 'ring-2 ring-brand-600' : ''}`}>
             <div className="text-xs text-ink-500 font-mono">{p.code}</div>
             <div className="font-medium text-ink-950 mt-0.5">{p.name}</div>
@@ -153,6 +160,7 @@ export default function CompanyInventory() {
         ))}
       </div>
 
+      {consolidated ? <ConsolidatedInventory itemById={itemById} unitOf={unitOf} /> : (<>
       <div className="mb-3 flex flex-wrap gap-2">
         {['All', ...GROUPS].map((g) => (
           <button
@@ -258,6 +266,8 @@ export default function CompanyInventory() {
       </Card>
 
       {!projectId && <Card title="Composites made" className="mb-5"><CompositeRunsList composites={compositeItems} canOperate={canOperate} /></Card>}
+
+      </>)}
 
       {canOperate && <LinkPlaceholders />}
       {editItem && <ItemEditModal item={editItem} onClose={() => setEditItem(null)} />}
@@ -470,5 +480,69 @@ function PurchaseModal({ onClose, locationId = null }) {
         </div>
       </form>
     </div>
+  )
+}
+
+
+// Every material across the company pool and all project warehouses, with where it sits.
+function ConsolidatedInventory({ itemById, unitOf }) {
+  const [open, setOpen] = useState(null)
+  const [group, setGroup] = useState('All')
+  const q = useQuery({
+    queryKey: ['consolidated_inventory'],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('inventory_stock')
+        .select('item_id, quantity, avg_unit_cost, inventory_items(name), inventory_locations(kind, name, design_projects(name))').neq('quantity', 0)
+      if (error) throw error
+      const by = new Map()
+      for (const r of data || []) {
+        const e = by.get(r.item_id) || { item_id: r.item_id, name: r.inventory_items?.name || '', qty: 0, value: 0, where: [] }
+        const quantity = Number(r.quantity)
+        e.qty += quantity
+        e.value += quantity * Number(r.avg_unit_cost)
+        e.where.push({ place: r.inventory_locations?.kind === 'company' ? 'Company pool' : (r.inventory_locations?.design_projects?.name || r.inventory_locations?.name || 'Project'), quantity, value: quantity * Number(r.avg_unit_cost) })
+        by.set(r.item_id, e)
+      }
+      return [...by.values()].filter((e) => e.qty !== 0).sort((a, b) => b.value - a.value)
+    },
+  })
+  const catOf = (id) => (itemById.get(id)?.is_composite ? 'Composite' : (itemById.get(id)?.category || 'Others'))
+  const all = q.data || []
+  const rows = group === 'All' ? all : all.filter((e) => catOf(e.item_id) === group)
+  const total = rows.reduce((t, e) => t + e.value, 0)
+  return (
+    <>
+      <div className="mb-3 flex flex-wrap gap-2">
+        {['All', ...GROUPS].map((g) => (
+          <button key={g} type="button" onClick={() => setGroup(g)} className={group === g ? 'btn-primary' : 'btn-secondary'}>{g}</button>
+        ))}
+      </div>
+      <Card title={`Consolidated stock · ${money(total)}`}>
+        {q.isLoading ? <LoadingBlock /> : !rows.length ? <EmptyState title="No stock anywhere" /> : (
+          <table className="table-base">
+            <thead><tr><th>Material</th><th>Category</th><th className="num">Total qty</th><th>Unit</th><th className="num">Value</th></tr></thead>
+            <tbody>
+              {rows.map((e) => (
+                <Fragment key={e.item_id}>
+                  <tr className="cursor-pointer" onClick={() => setOpen(open === e.item_id ? null : e.item_id)}>
+                    <td>{e.name} <span className="text-xs text-ink-500">{open === e.item_id ? '· hide' : `· in ${e.where.length} place${e.where.length === 1 ? '' : 's'}`}</span></td>
+                    <td className="text-ink-500">{catOf(e.item_id)}</td>
+                    <td className={`num ${e.qty < 0 ? 'text-bad' : ''}`}>{qty(e.qty)}</td>
+                    <td>{unitOf.get(e.item_id) || '—'}</td>
+                    <td className="num font-medium">{money(e.value)}</td>
+                  </tr>
+                  {open === e.item_id && e.where.map((w, i) => (
+                    <tr key={i} className="bg-ink-50 text-sm">
+                      <td className="pl-8" colSpan={2}>{w.place}</td>
+                      <td className="num">{qty(w.quantity)}</td><td></td><td className="num">{money(w.value)}</td>
+                    </tr>
+                  ))}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+    </>
   )
 }
