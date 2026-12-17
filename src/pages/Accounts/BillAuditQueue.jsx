@@ -894,7 +894,7 @@ function EditCell({ label, value, onSave, type = 'text', className = '', step })
     <label className={`block ${className}`}>
       <span className="block text-[10px] uppercase tracking-wide text-ink-400">{label}</span>
       <input
-        className="field-input py-1 text-sm w-full" type={type} step={step} value={v}
+        className={`field-input py-1 text-sm w-full ${type === 'number' ? 'px-2 tnum [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none' : ''}`} type={type} step={step} value={v}
         onChange={(e) => setV(e.target.value)}
         onBlur={() => { if (String(v) !== String(value ?? '')) onSave(v) }}
       />
@@ -1015,11 +1015,11 @@ function LineItemRow({ item, suggestions, billId, formgrid = false, projects = [
             <option value="miscellaneous">other charge</option>
           </Select>
         </label>
-        <EditCell label="Qty" type="number" step="any" className="col-span-4 sm:col-span-3" value={item.quantity} onSave={(v) => num(v) > 0 ? patch({ quantity: num(v) }) : toast.error('Quantity must be more than zero.')} />
-        <EditCell label="Unit" className="col-span-4 sm:col-span-3" value={item.unit_text} onSave={(v) => patch({ unit_text: v.trim() || null })} />
+        <EditCell label="Qty" type="number" step="any" className="col-span-4 sm:col-span-2" value={item.quantity} onSave={(v) => num(v) > 0 ? patch({ quantity: num(v) }) : toast.error('Quantity must be more than zero.')} />
+        <EditCell label="Unit" className="col-span-4 sm:col-span-2" value={item.unit_text} onSave={(v) => patch({ unit_text: v.trim() || null })} />
         <EditCell label="Rate (incl. GST)" type="number" step="any" className="col-span-4 sm:col-span-3" value={item.rate_inclusive} onSave={(v) => patch({ rate_inclusive: Math.max(0, num(v)) })} />
-        <EditCell label="GST %" type="number" step="any" className="col-span-6 sm:col-span-2" value={item.gst_percent} onSave={(v) => patch({ gst_percent: Math.max(0, num(v)), ...(num(v) > 0 ? { zero_gst_reason: null } : {}) })} />
-        <div className="col-span-6 sm:col-span-1 flex items-end justify-end">
+        <EditCell label="GST %" type="number" step="any" className="col-span-6 sm:col-span-2 min-w-[4.5rem]" value={item.gst_percent} onSave={(v) => patch({ gst_percent: Math.max(0, num(v)), ...(num(v) > 0 ? { zero_gst_reason: null } : {}) })} />
+        <div className="col-span-6 sm:col-span-3 flex items-end justify-end">
           <span className="text-sm font-medium text-ink-900 tnum">{money(item.total_amount)}</span>
         </div>
       </div>
