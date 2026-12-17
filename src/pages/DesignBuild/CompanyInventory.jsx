@@ -274,7 +274,7 @@ export default function CompanyInventory() {
 
       {canOperate && <LinkPlaceholders />}
       {qtyItem && qtyItem.item && (projectId ? projectLocQ.data : companyLocQ.data) && (
-        <StockQtyModal item={qtyItem.item} current={qtyItem.current} locationId={projectId ? projectLocQ.data : companyLocQ.data} onClose={() => setQtyItem(null)} />
+        <StockQtyModal item={qtyItem.item} current={qtyItem.current} composites={(itemsQ.data || []).filter((i) => i.is_composite && i.active !== false)} locationId={projectId ? projectLocQ.data : companyLocQ.data} onClose={() => setQtyItem(null)} />
       )}
       {editItem && <ItemEditModal item={editItem} onClose={() => setEditItem(null)} />}
       {deleteItem && (
