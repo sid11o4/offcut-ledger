@@ -265,7 +265,7 @@ export default function CompanyInventory() {
         <DeleteModal
           title={`Delete ${deleteItem.name}`}
           hint={deleteItem.is_composite
-            ? 'Removes the composite material set-up. It must have no runs, stock or job work left.'
+            ? 'The composite splits back into its parts: the boards and skins return to company stock and the pasting and fevicol job work and its billing are reversed. Not possible while it sits in a project\'s stock or on active job work.'
             : 'Removes the item with its stock and history, as if it had never been recorded. Not allowed while it is on an approved bill or part of a composite: merge it into the right item instead.'}
           rpc={deleteItem.is_composite ? 'delete_composite_item' : 'delete_inventory_item'} args={deleteItem.is_composite ? { p_item: deleteItem.id } : { p_item: deleteItem.id }}
           successMessage="Deleted everywhere." onClose={() => setDeleteItem(null)}

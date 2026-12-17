@@ -250,7 +250,7 @@ function CompositeCard({ date, canOperate = true }) {
       <CompositeRunsList composites={composites} canOperate={canOperate} />
       {editDef && <CompositeModal costOf={costOf} existing={editDef} onClose={() => setEditDef(null)} />}
       {delDef && (
-        <DeleteModal title={`Delete ${delDef.name}`} hint="Removes the composite material set-up. It must have no runs, stock or job work left."
+        <DeleteModal title={`Delete ${delDef.name}`} hint="The composite splits back into its parts: boards and skins return to company stock and the pasting and fevicol job work and its billing are reversed."
           rpc="delete_composite_item" args={{ p_item: delDef.id }} successMessage="Composite material deleted everywhere." onClose={() => setDelDef(null)} />
       )}
       {make && <MakeCompositeModal stockRows={rows} composites={composites} initialDate={date} onClose={() => setMake(false)} />}
