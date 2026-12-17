@@ -8,6 +8,7 @@ import { useAuth } from '../../context/AuthContext'
 import { PageHeader, Card, StatusBadge, EmptyState, LoadingBlock, Field, Input, Select } from '../../components/ui'
 import { useDesignProjectsSummary, useClients } from '../../lib/queries'
 import { money } from '../../lib/format'
+import ProjectMergeDeleteModal from '../../components/ProjectMergeDeleteModal'
 
 export default function DesignProjectsList() {
   const summaryQ = useDesignProjectsSummary()
@@ -15,6 +16,7 @@ export default function DesignProjectsList() {
   const { hasPermission } = useAuth()
   const [creating, setCreating] = useState(false)
   const [showCompleted, setShowCompleted] = useState(false)
+  const [manage, setManage] = useState(null) // { mode: 'merge' | 'delete', project }
   const canWrite = hasPermission('design_build_manage')
 
   // Completed projects leave the list unless asked for; their stock has moved to Company inventory.
@@ -44,7 +46,7 @@ export default function DesignProjectsList() {
                 <tr>
                   <th>Code</th><th>Project</th><th>Status</th>
                   <th className="num">Contract value</th><th className="num">Supplier Bills</th>
-                  <th className="num">Design Build Order</th><th className="num">Inventory on hand</th>
+                  <th className="num">Design Build Order</th><th className="num">Inventory on hand</th>{canWrite && <th></th>}
                 </tr>
               </thead>
               <tbody className="stagger">
@@ -57,6 +59,12 @@ export default function DesignProjectsList() {
                     <td className="num">{money(p.supplier_bills_total)}</td>
                     <td className="num">{money(p.internal_order_total)}</td>
                     <td className="num">{money(p.current_inventory_value)}</td>
+                    {canWrite && (
+                      <td className="whitespace-nowrap text-right">
+                        <button type="button" className="btn-ghost text-xs px-2" onClick={() => setManage({ mode: 'merge', project: p })}>Merge</button>
+                        <button type="button" className="btn-ghost text-xs px-2 text-bad" onClick={() => setManage({ mode: 'delete', project: p })}>Delete</button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -65,6 +73,7 @@ export default function DesignProjectsList() {
         )}
       </Card>
 
+      {manage && <ProjectMergeDeleteModal mode={manage.mode} project={manage.project} projects={summaryQ.data || []} onClose={() => setManage(null)} />}
       {creating && <NewProjectModal onClose={() => setCreating(false)} />}
     </div>
   )

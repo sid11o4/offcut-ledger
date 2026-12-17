@@ -13,6 +13,7 @@ import { useCompanyInventoryValue, useProjects, useJobWorkServices, useJobWorkCo
 import { previewEntry, availableUnitsForService } from '../lib/calc'
 import { today, displayDate } from '../lib/dates'
 import { money, qty } from '../lib/format'
+import { CompositeRunsList, DeleteModal } from '../components/InventoryEditModals'
 
 export default function DailyLog() {
   // Supports deep-linking from Global Search ("...appeared in that day's Daily Log" -- spec
@@ -211,11 +212,13 @@ const LAMINATION = {
 
 // Makes composite materials from stock for the day: the raw board and skins are used up and the
 // composite is added to company stock. A new composite material can be set up from here too.
-function CompositeCard({ date }) {
+function CompositeCard({ date, canOperate = true }) {
   const itemsQ = useInventoryItems()
   const valueQ = useCompanyInventoryValue()
   const [make, setMake] = useState(false)
   const [define, setDefine] = useState(false)
+  const [editDef, setEditDef] = useState(null)
+  const [delDef, setDelDef] = useState(null)
   const rows = valueQ.data || []
   const items = itemsQ.data || []
   const composites = items.filter((i) => i.is_composite && i.active !== false)
@@ -228,6 +231,28 @@ function CompositeCard({ date }) {
         <button type="button" className="btn-secondary" onClick={() => setDefine(true)}>New composite material</button>
       </div>
       {!composites.length && <p className="mt-2 text-xs text-ink-500">Set up a composite material first, then make it from stock.</p>}
+      {composites.length > 0 && (
+        <div className="mt-4">
+          <div className="text-xs font-medium text-ink-600 mb-1">Composite materials set up</div>
+          <ul className="divide-y divide-ink-100">
+            {composites.map((c) => (
+              <li key={c.id} className="flex items-center gap-3 py-1.5 text-sm">
+                <span className="flex-1">{c.name}</span>
+                {canOperate && <>
+                  <button type="button" className="btn-ghost text-xs px-2" onClick={() => setEditDef(c)}>Edit</button>
+                  <button type="button" className="btn-ghost text-xs px-2 text-bad" onClick={() => setDelDef(c)}>Delete</button>
+                </>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <CompositeRunsList composites={composites} canOperate={canOperate} />
+      {editDef && <CompositeModal costOf={costOf} existing={editDef} onClose={() => setEditDef(null)} />}
+      {delDef && (
+        <DeleteModal title={`Delete ${delDef.name}`} hint="The composite splits back into its parts: boards and skins return to company stock and the pasting and fevicol job work and its billing are reversed."
+          rpc="delete_composite_item" args={{ p_item: delDef.id }} successMessage="Composite material deleted everywhere." onClose={() => setDelDef(null)} />
+      )}
       {make && <MakeCompositeModal stockRows={rows} composites={composites} initialDate={date} onClose={() => setMake(false)} />}
       {define && <CompositeModal costOf={costOf} onClose={() => setDefine(false)} />}
     </Card>
@@ -574,15 +599,16 @@ function JobWorkEntryForm({ date, projects, services, components, rates, units, 
 
 function EntriesList({ entries, canCancel, toast, onChanged }) {
   const confirm = useConfirm()
+  const qc = useQueryClient()
 
   async function cancelEntry(entry) {
     const reason = window.prompt('Reason for cancelling this entry:')
     if (!reason) return
-    const ok = await confirm(`Cancel this ${entry.job_work_services?.name} entry?`, { detail: 'This cannot be undone.', confirmLabel: 'Cancel entry' })
+    const ok = await confirm(`Cancel this ${entry.job_work_services?.name} entry?`, { detail: 'It is taken back everywhere: any stock it used returns and its billing is removed.', confirmLabel: 'Delete entry' })
     if (!ok) return
-    const { error } = await supabase.rpc('cancel_job_work_entry', { p_entry_id: entry.id, p_reason: reason })
+    const { error } = await supabase.rpc('delete_job_work_entry', { p_entry: entry.id, p_reason: reason })
     if (error) toast.error(error.message)
-    else { toast.success('Entry cancelled.'); onChanged() }
+    else { toast.success('Entry deleted everywhere.'); onChanged(); qc.invalidateQueries() }
   }
 
   return (
