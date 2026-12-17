@@ -195,3 +195,32 @@ export function CompositeRunsList({ composites, canOperate }) {
     </div>
   )
 }
+
+
+// Correct how many of an item are held at a place (the company pool or a project). The difference is recorded
+// as an adjustment with the reason, so stock, value and reports all move together.
+export function StockQtyModal({ item, locationId, current, onClose }) {
+  const toast = useToast()
+  const done = useDone(onClose)
+  const [f, setF] = useState({ quantity: Number(current), reason: '' })
+  const [saving, setSaving] = useState(false)
+  async function submit(e) {
+    e.preventDefault()
+    if (!f.reason.trim()) return toast.error('Give a reason.')
+    setSaving(true)
+    const { error } = await supabase.rpc('set_stock_quantity', { p_item: item.id, p_location: locationId, p_new_quantity: Number(f.quantity), p_reason: f.reason })
+    setSaving(false)
+    if (error) return toast.error(error.message)
+    done('Quantity corrected everywhere.', toast)
+  }
+  return (
+    <Shell title={`Edit quantity: ${item.name}`}
+      hint={item.is_composite
+        ? 'Corrects how many are in stock. It does not change the boards, skins or pasting billing behind them: to change what was made, edit it under Composites made.'
+        : 'Corrects how many are in stock. The difference is recorded as an adjustment at the current average cost.'}
+      onSubmit={submit} saving={saving} confirmLabel="Save" onClose={onClose}>
+      <Field label={`Quantity in stock (now ${Number(current)})`}><Input type="number" min="0" step="any" autoFocus value={f.quantity} onChange={(e) => setF({ ...f, quantity: e.target.value })} /></Field>
+      <ReasonField value={f.reason} onChange={(v) => setF({ ...f, reason: v })} placeholder="e.g. physical count showed 12" />
+    </Shell>
+  )
+}
