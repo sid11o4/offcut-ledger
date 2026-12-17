@@ -12,6 +12,7 @@ import TransferModal from '../../components/TransferModal'
 import { invalidateInventory, useInventoryLocations, useInventoryItems } from '../../lib/queries'
 import MergeItemsModal from '../../components/MergeItemsModal'
 import { Fragment, useState } from 'react'
+import { TxnEditModal } from '../../components/InventoryEditModals'
 import MaterialSources from './MaterialSources'
 import TrackProgressCard from '../../components/TrackProgressCard'
 
@@ -21,6 +22,7 @@ export default function ProjectDashboard() {
   const qc = useQueryClient()
   const [transferOpen, setTransferOpen] = useState(false)
   const [returning, setReturning] = useState(null)
+  const [editTxn, setEditTxn] = useState(null)
   const [openItem, setOpenItem] = useState(null)
   const [mergeItem, setMergeItem] = useState(null)
   const allItemsQ = useInventoryItems()
@@ -217,6 +219,9 @@ export default function ProjectDashboard() {
                     <span className={`num font-medium ${t.quantity < 0 ? 'text-bad' : 'text-ok'}`}>
                       {t.quantity > 0 ? '+' : ''}{qty(t.quantity)}
                     </span>
+                    {canReverse(t) && t.txn_type !== 'transfer_in' && t.txn_type !== 'transfer_out' && (
+                      <button className="btn-ghost text-xs px-2" onClick={() => setEditTxn(t)}>Edit</button>
+                    )}
                     {canReverse(t) && (
                       <button className="btn-ghost text-xs px-2" onClick={() => reverseEntry(t)}>Reverse</button>
                     )}
@@ -229,6 +234,7 @@ export default function ProjectDashboard() {
       </div>
 
       {mergeItem && <MergeItemsModal item={mergeItem} onClose={() => setMergeItem(null)} />}
+      {editTxn && <TxnEditModal txn={editTxn} onClose={() => setEditTxn(null)} />}
       {returning && (
         <TransferModal
           title="Move to company inventory"

@@ -8,6 +8,7 @@ import { useCompanyInventoryValue, useInventoryItems, useDesignProjectsSummary, 
 import { money, qty } from '../../lib/format'
 import { supabase } from '../../lib/supabaseClient'
 import { useToast } from '../../components/Toast'
+import { ItemEditModal, DeleteModal, CompositeRunsList } from '../../components/InventoryEditModals'
 import TransferModal from '../../components/TransferModal'
 import MergeItemsModal from '../../components/MergeItemsModal'
 import RecentTransfers from '../../components/RecentTransfers'
@@ -66,6 +67,8 @@ export default function CompanyInventory() {
   const [makeOpen, setMakeOpen] = useState(false)
   const [group, setGroup] = useState('All')
   const [consuming, setConsuming] = useState(false)
+  const [editItem, setEditItem] = useState(null)
+  const [deleteItem, setDeleteItem] = useState(null)
   const toast = useToast()
   const canOperate = hasPermission('inventory_operate')
   const currentProject = (projectsQ.data || []).find((p) => p.id === projectId)
@@ -207,6 +210,10 @@ export default function CompanyInventory() {
                       <td className="num whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         {short && <Badge tone="bad">Short</Badge>}{low && <Badge tone="warn">Low</Badge>}
                         {canOperate && !compositeIds.has(r.item_id) && <button type="button" className="btn-ghost text-xs px-1.5 ml-1" title="Merge with another item" onClick={() => setMergeItem((itemsQ.data || []).find((i) => i.id === r.item_id))}>Merge</button>}
+                        {canOperate && <>
+                          <button type="button" className="btn-ghost text-xs px-1.5" title="Edit this item" onClick={() => setEditItem((itemsQ.data || []).find((i) => i.id === r.item_id))}>Edit</button>
+                          <button type="button" className="btn-ghost text-xs px-1.5 text-bad" title="Delete this item" onClick={() => setDeleteItem((itemsQ.data || []).find((i) => i.id === r.item_id))}>Delete</button>
+                        </>}
                       </td>
                     </tr>
                     {openItem === r.item_id && (
@@ -242,7 +249,7 @@ export default function CompanyInventory() {
                   <td>{c.name}</td>
                   <td className="num">{qty(rows.find((r) => r.item_id === c.id)?.quantity || 0)}</td>
                   <td className="num">{money(valuesQ.data?.get(c.id) ?? c.default_rate ?? 0)}</td>
-                  <td className="num">{canOperate && <button type="button" className="btn-ghost text-xs" onClick={() => setEditComposite(c)}>Edit</button>}</td>
+                  <td className="num">{canOperate && <><button type="button" className="btn-ghost text-xs" onClick={() => setEditComposite(c)}>Edit</button><button type="button" className="btn-ghost text-xs text-bad" onClick={() => setDeleteItem(c)}>Delete</button></>}</td>
                 </tr>
               ))}
             </tbody>
@@ -250,7 +257,20 @@ export default function CompanyInventory() {
         )}
       </Card>
 
+      {!projectId && <Card title="Composites made" className="mb-5"><CompositeRunsList composites={compositeItems} canOperate={canOperate} /></Card>}
+
       {canOperate && <LinkPlaceholders />}
+      {editItem && <ItemEditModal item={editItem} onClose={() => setEditItem(null)} />}
+      {deleteItem && (
+        <DeleteModal
+          title={`Delete ${deleteItem.name}`}
+          hint={deleteItem.is_composite
+            ? 'Removes the composite material set-up. It must have no runs, stock or job work left.'
+            : 'Removes the item with its stock and history, as if it had never been recorded. Not allowed while it is on an approved bill or part of a composite: merge it into the right item instead.'}
+          rpc={deleteItem.is_composite ? 'delete_composite_item' : 'delete_inventory_item'} args={deleteItem.is_composite ? { p_item: deleteItem.id } : { p_item: deleteItem.id }}
+          successMessage="Deleted everywhere." onClose={() => setDeleteItem(null)}
+        />
+      )}
 
       {transferOpen && (
         <TransferModal
