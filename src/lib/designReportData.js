@@ -10,7 +10,7 @@ import { pdfMoney as money, qty } from './format'
 // figures on screen and in the PDF are the same numbers.
 
 export async function loadProjectSummary() {
-  const { data: projects, error } = await supabase.from('design_projects').select('id, name, code, status, clients(name)').order('name')
+  const { data: projects, error } = await supabase.from('design_projects').select('id, name, code, status, clients(name)').eq('is_company', false).order('name')
   if (error) throw error
   const [spend, contracts] = await Promise.all([
     loadProjectSpend(),

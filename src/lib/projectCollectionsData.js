@@ -133,7 +133,7 @@ export async function applyQuotation({ quotation, rows }) {
 
 // Contract value for every project, keyed by project id (used by the project list and home page).
 export async function loadContractsByProject() {
-  const { data: projects, error } = await supabase.from('design_projects').select('id')
+  const { data: projects, error } = await supabase.from('design_projects').select('id').eq('is_company', false)
   if (error) throw error
   const results = await Promise.all((projects || []).map((p) =>
     supabase.rpc('project_contract_summary', { p_design_project_id: p.id }).then((r) => {
