@@ -8,7 +8,7 @@ import { useCompanyInventoryValue, useInventoryItems, useDesignProjectsSummary, 
 import { money, qty } from '../../lib/format'
 import { supabase } from '../../lib/supabaseClient'
 import { useToast } from '../../components/Toast'
-import { ItemEditModal, DeleteModal, CompositeRunsList } from '../../components/InventoryEditModals'
+import { ItemEditModal, DeleteModal, CompositeRunsList, StockQtyModal } from '../../components/InventoryEditModals'
 import TransferModal from '../../components/TransferModal'
 import MergeItemsModal from '../../components/MergeItemsModal'
 import RecentTransfers from '../../components/RecentTransfers'
@@ -69,6 +69,8 @@ export default function CompanyInventory() {
   const [group, setGroup] = useState('All')
   const [consuming, setConsuming] = useState(false)
   const [editItem, setEditItem] = useState(null)
+  const [qtyItem, setQtyItem] = useState(null) // { item, current }
+  const companyLocQ = useQuery({ queryKey: ['company_location'], queryFn: async () => (await supabase.from('inventory_locations').select('id').eq('kind', 'company').single()).data?.id || null })
   const [deleteItem, setDeleteItem] = useState(null)
   const toast = useToast()
   const canOperate = hasPermission('inventory_operate')
@@ -219,6 +221,7 @@ export default function CompanyInventory() {
                         {short && <Badge tone="bad">Short</Badge>}{low && <Badge tone="warn">Low</Badge>}
                         {canOperate && !compositeIds.has(r.item_id) && <button type="button" className="btn-ghost text-xs px-1.5 ml-1" title="Merge with another item" onClick={() => setMergeItem((itemsQ.data || []).find((i) => i.id === r.item_id))}>Merge</button>}
                         {canOperate && <>
+                          <button type="button" className="btn-ghost text-xs px-1.5" title="Correct the quantity in stock" onClick={() => setQtyItem({ item: (itemsQ.data || []).find((i) => i.id === r.item_id), current: r.quantity })}>Qty</button>
                           <button type="button" className="btn-ghost text-xs px-1.5" title="Edit this item" onClick={() => setEditItem((itemsQ.data || []).find((i) => i.id === r.item_id))}>Edit</button>
                           <button type="button" className="btn-ghost text-xs px-1.5 text-bad" title="Delete this item" onClick={() => setDeleteItem((itemsQ.data || []).find((i) => i.id === r.item_id))}>Delete</button>
                         </>}
@@ -257,7 +260,7 @@ export default function CompanyInventory() {
                   <td>{c.name}</td>
                   <td className="num">{qty(rows.find((r) => r.item_id === c.id)?.quantity || 0)}</td>
                   <td className="num">{money(valuesQ.data?.get(c.id) ?? c.default_rate ?? 0)}</td>
-                  <td className="num">{canOperate && <><button type="button" className="btn-ghost text-xs" onClick={() => setEditComposite(c)}>Edit</button><button type="button" className="btn-ghost text-xs text-bad" onClick={() => setDeleteItem(c)}>Delete</button></>}</td>
+                  <td className="num">{canOperate && <><button type="button" className="btn-ghost text-xs" title="Correct how many are in stock" onClick={() => setQtyItem({ item: c, current: rows.find((r) => r.item_id === c.id)?.quantity || 0 })}>Edit qty</button><button type="button" className="btn-ghost text-xs" title="Change the boards, skins and job work it is made of" onClick={() => setEditComposite(c)}>Edit combination</button><button type="button" className="btn-ghost text-xs text-bad" onClick={() => setDeleteItem(c)}>Delete</button></>}</td>
                 </tr>
               ))}
             </tbody>
@@ -270,6 +273,9 @@ export default function CompanyInventory() {
       </>)}
 
       {canOperate && <LinkPlaceholders />}
+      {qtyItem && qtyItem.item && (projectId ? projectLocQ.data : companyLocQ.data) && (
+        <StockQtyModal item={qtyItem.item} current={qtyItem.current} composites={(itemsQ.data || []).filter((i) => i.is_composite && i.active !== false)} locationId={projectId ? projectLocQ.data : companyLocQ.data} onClose={() => setQtyItem(null)} />
+      )}
       {editItem && <ItemEditModal item={editItem} onClose={() => setEditItem(null)} />}
       {deleteItem && (
         <DeleteModal

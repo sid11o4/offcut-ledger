@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '../lib/supabaseClient'
 import { useToast } from './Toast'
@@ -14,10 +15,11 @@ function useDone(onClose) {
   return (msg, toast) => { toast.success(msg); qc.invalidateQueries(); onClose(true) }
 }
 
-function Shell({ title, hint, children, onSubmit, saving, confirmLabel, danger, onClose }) {
-  return (
+function Shell({ title, hint, children, onSubmit, saving, confirmLabel, danger, onClose, wide }) {
+  // Rendered into the page body so a dialog opened from inside another dialog is not a form inside a form.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <form onSubmit={onSubmit} className="card p-5 w-full max-w-md space-y-3 max-h-[90vh] overflow-y-auto">
+      <form onSubmit={(e) => { e.stopPropagation(); onSubmit(e) }} className={`card p-5 w-full ${wide ? 'max-w-2xl' : 'max-w-md'} space-y-3 max-h-[90vh] overflow-y-auto`}>
         <div className="text-sm font-semibold text-ink-950">{title}</div>
         {hint && <p className="text-xs text-ink-500">{hint}</p>}
         {children}
@@ -26,7 +28,8 @@ function Shell({ title, hint, children, onSubmit, saving, confirmLabel, danger, 
           <button type="submit" disabled={saving} className={danger ? 'btn-primary bg-bad' : 'btn-primary'}>{saving ? 'Working…' : confirmLabel}</button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -193,5 +196,96 @@ export function CompositeRunsList({ composites, canOperate }) {
         />
       )}
     </div>
+  )
+}
+
+
+// Every entry behind the stock of an item at a place, each with a button to edit it: composite runs (what was made,
+// how many, which day), and manual stock entries. Entries that belong to a bill, a transfer or a job-work entry
+// are changed where they were made, and say so.
+function SourceEntries({ item, locationId, composites }) {
+  const [editRun, setEditRun] = useState(null)
+  const [delRun, setDelRun] = useState(null)
+  const [editTxn, setEditTxn] = useState(null)
+  const [delTxn, setDelTxn] = useState(null)
+  const q = useQuery({
+    queryKey: ['stock_source_entries', item.id, locationId],
+    queryFn: async () => {
+      const [runs, txns] = await Promise.all([
+        supabase.from('composite_runs').select('id, item_id, quantity, run_date, txn_ids').eq('item_id', item.id).eq('status', 'active').order('run_date', { ascending: false }),
+        supabase.from('inventory_transactions').select('id, txn_type, quantity, unit_cost, total_cost, txn_date, reference_type, reference_id, notes, reversed_by')
+          .eq('item_id', item.id).eq('location_id', locationId).is('reversed_by', null).order('txn_date', { ascending: false }).order('created_at', { ascending: false }).limit(60),
+      ])
+      if (runs.error) throw runs.error
+      if (txns.error) throw txns.error
+      const inRun = new Set((runs.data || []).flatMap((r) => r.txn_ids || []))
+      const entries = (txns.data || []).filter((t) => !inRun.has(t.id) && !(t.txn_type === 'adjustment' && t.reference_id && /^Reversal/.test(t.notes || '')))
+      return { runs: runs.data || [], entries }
+    },
+  })
+  const where = (t) => (t.reference_type === 'supplier_bill' ? 'Change it on the supplier bill'
+    : t.reference_type === 'internal_order' ? 'Change it on the job-work entry'
+    : (t.txn_type === 'transfer_in' || t.txn_type === 'transfer_out') ? 'Cancel the transfer under Recent transfers' : null)
+  const runs = q.data?.runs || []
+  const entries = q.data?.entries || []
+  return (
+    <div className="border border-ink-100 rounded-md">
+      <div className="px-3 py-1.5 text-xs font-medium text-ink-600 bg-ink-50 rounded-t-md">Entries behind this stock</div>
+      {q.isLoading ? <p className="p-3 text-sm text-ink-500">Loading…</p> : !runs.length && !entries.length ? <p className="p-3 text-sm text-ink-500">No entries here.</p> : (
+        <ul className="divide-y divide-ink-100 max-h-64 overflow-y-auto">
+          {runs.map((r) => (
+            <li key={r.id} className="flex items-center gap-2 px-3 py-1.5 text-sm">
+              <span className="flex-1">Made <b className="tnum">{Number(r.quantity)}</b> <span className="text-ink-500">· {r.run_date} · composite run</span></span>
+              <button type="button" className="btn-ghost text-xs px-2" onClick={() => setEditRun(r)}>Edit</button>
+              <button type="button" className="btn-ghost text-xs px-2 text-bad" onClick={() => setDelRun(r)}>Delete</button>
+            </li>
+          ))}
+          {entries.map((t) => (
+            <li key={t.id} className="flex items-center gap-2 px-3 py-1.5 text-sm">
+              <span className="flex-1">
+                <span className="capitalize">{String(t.txn_type).replace('_', ' ')}</span> <b className="tnum">{Number(t.quantity) > 0 ? '+' : ''}{Number(t.quantity)}</b>
+                <span className="text-ink-500"> · {t.txn_date} · @ {Number(t.unit_cost).toFixed(2)}</span>
+                {t.notes && <span className="block text-xs text-ink-400 truncate">{t.notes}</span>}
+              </span>
+              {where(t) ? <span className="text-xs text-ink-400 max-w-[11rem] text-right">{where(t)}</span> : <>
+                <button type="button" className="btn-ghost text-xs px-2" onClick={() => setEditTxn(t)}>Edit</button>
+                <button type="button" className="btn-ghost text-xs px-2 text-bad" onClick={() => setDelTxn(t)}>Reverse</button>
+              </>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {editRun && <CompositeRunEditModal run={editRun} composites={composites} onClose={() => setEditRun(null)} />}
+      {delRun && <DeleteModal title={`Delete ${item.name} × ${Number(delRun.quantity)}`} hint="Taken back as if never made: boards and skins return, pasting job work and its billing are removed." rpc="delete_composite_run" args={{ p_run: delRun.id }} successMessage="Composite run deleted everywhere." onClose={() => setDelRun(null)} />}
+      {editTxn && <TxnEditModal txn={{ ...editTxn, inventory_items: { name: item.name } }} onClose={() => setEditTxn(null)} />}
+      {delTxn && <DeleteModal title="Reverse this entry" hint="It stays in the record, marked reversed, and stock and value move back." confirmLabel="Reverse" rpc="reverse_inventory_transaction" args={{ p_txn_id: delTxn.id }} successMessage="Entry reversed." onClose={() => setDelTxn(null)} />}
+    </div>
+  )
+}
+
+// Correct how many of an item are held at a place (the company pool or a project), after looking at the entries that
+// make it up. The difference is recorded as an adjustment with the reason, so stock, value and reports move together.
+export function StockQtyModal({ item, locationId, current, composites = [], onClose }) {
+  const toast = useToast()
+  const done = useDone(onClose)
+  const [f, setF] = useState({ quantity: Number(current), reason: '' })
+  const [saving, setSaving] = useState(false)
+  async function submit(e) {
+    e.preventDefault()
+    if (!f.reason.trim()) return toast.error('Give a reason.')
+    setSaving(true)
+    const { error } = await supabase.rpc('set_stock_quantity', { p_item: item.id, p_location: locationId, p_new_quantity: Number(f.quantity), p_reason: f.reason })
+    setSaving(false)
+    if (error) return toast.error(error.message)
+    done('Quantity corrected everywhere.', toast)
+  }
+  return (
+    <Shell wide title={`Quantity: ${item.name}`}
+      hint="Fix the entry that is wrong with its Edit button, or correct the total count below if it is simply off."
+      onSubmit={submit} saving={saving} confirmLabel="Save count" onClose={onClose}>
+      <SourceEntries item={item} locationId={locationId} composites={composites} />
+      <Field label={`Or set the total count (now ${Number(current)})`}><Input type="number" min="0" step="any" value={f.quantity} onChange={(e) => setF({ ...f, quantity: e.target.value })} /></Field>
+      <ReasonField value={f.reason} onChange={(v) => setF({ ...f, reason: v })} placeholder="e.g. physical count showed 12" />
+    </Shell>
   )
 }
