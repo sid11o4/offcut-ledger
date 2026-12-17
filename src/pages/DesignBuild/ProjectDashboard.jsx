@@ -13,6 +13,7 @@ import { invalidateInventory, useInventoryLocations, useInventoryItems } from '.
 import MergeItemsModal from '../../components/MergeItemsModal'
 import { Fragment, useState } from 'react'
 import { TxnEditModal } from '../../components/InventoryEditModals'
+import EditProjectModal from '../../components/EditProjectModal'
 import MaterialSources from './MaterialSources'
 import TrackProgressCard from '../../components/TrackProgressCard'
 
@@ -23,6 +24,7 @@ export default function ProjectDashboard() {
   const [transferOpen, setTransferOpen] = useState(false)
   const [returning, setReturning] = useState(null)
   const [editTxn, setEditTxn] = useState(null)
+  const [editingProject, setEditingProject] = useState(false)
   const [openItem, setOpenItem] = useState(null)
   const [mergeItem, setMergeItem] = useState(null)
   const allItemsQ = useInventoryItems()
@@ -148,6 +150,7 @@ export default function ProjectDashboard() {
         actions={
           <>
             <StatusBadge status={p?.status} />
+            <button className="btn-secondary" onClick={() => setEditingProject(true)}>Edit project</button>
             <Link className="btn-secondary" to={`/design-build/projects/${id}/collections`}>Collections</Link>
             <Link className="btn-secondary" to={`/design-build/projects/${id}/report`}>Project report</Link>
             <button className="btn-secondary" onClick={() => setTransferOpen(true)}>Transfer stock</button>
@@ -234,6 +237,7 @@ export default function ProjectDashboard() {
       </div>
 
       {mergeItem && <MergeItemsModal item={mergeItem} onClose={() => setMergeItem(null)} />}
+      {editingProject && <EditProjectModal projectId={id} onClose={() => setEditingProject(false)} />}
       {editTxn && <TxnEditModal txn={editTxn} onClose={() => setEditTxn(null)} />}
       {returning && (
         <TransferModal
