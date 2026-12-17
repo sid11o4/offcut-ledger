@@ -796,7 +796,7 @@ function AuditPanel({ billId, onDone }) {
                 if (id) patchBill({ design_project_id: id })
               }}>+ New project</button>
             </Field>
-            {!b.design_project_id && b.project_text && (
+            {!b.design_project_id && b.project_text && !/^\s*(design\s*build(\s*company)?|company|factory|stock|inventory)\s*$/i.test(b.project_text) && (
               <div className="rounded-md border border-ink-200 bg-ink-50 p-2.5 text-sm space-y-2">
                 <p>The bill names a project <b>"{b.project_text}"</b>, but it matches none of the projects that already have expenses. Is it one of the others, or a new project?</p>
                 <div className="flex flex-wrap items-center gap-2">

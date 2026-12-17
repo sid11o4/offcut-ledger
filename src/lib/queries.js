@@ -76,7 +76,8 @@ export function useSuppliers() {
 export function useDesignProjects() {
   return useQuery({
     queryKey: ['design_projects'],
-    queryFn: list('design_projects', { select: '*, clients(name, code), projects:factory_project_id(name, code)', order: 'created_at', ascending: false }),
+    // "Design Build Company" is the company inventory, not a project, so it is never offered as one.
+    queryFn: async () => (await list('design_projects', { select: '*, clients(name, code), projects:factory_project_id(name, code)', order: 'created_at', ascending: false })()).filter((p) => !p.is_company),
   })
 }
 export function useInventoryItems() {
@@ -89,9 +90,13 @@ export function useDesignProjectsSummary() {
   return useQuery({
     queryKey: ['design_projects_summary'],
     queryFn: async () => {
-      const { data, error } = await supabase.rpc('report_design_projects_summary')
+      const [{ data, error }, { data: company }] = await Promise.all([
+        supabase.rpc('report_design_projects_summary'),
+        supabase.from('design_projects').select('id').eq('is_company', true),
+      ])
       if (error) throw error
-      return data
+      const hide = new Set((company || []).map((c) => c.id))
+      return (data || []).filter((p) => !hide.has(p.id))
     },
   })
 }
@@ -114,6 +119,7 @@ export function useCompanyInventoryValue() {
 // invalidate (easy to get wrong, and the actual bug this fixes: none of them were).
 export function invalidateInventory(qc) {
   qc.invalidateQueries({ queryKey: ['company_inventory_value'] })
+  qc.invalidateQueries({ queryKey: ['consolidated_inventory'] })
   qc.invalidateQueries({ queryKey: ['design_projects_summary'] })
   qc.invalidateQueries({
     predicate: (q) => ['design_project_stock', 'design_project_txns', 'design_project_financials'].includes(q.queryKey[0]),
