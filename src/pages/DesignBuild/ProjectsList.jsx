@@ -9,6 +9,7 @@ import { PageHeader, Card, StatusBadge, EmptyState, LoadingBlock, Field, Input, 
 import { useDesignProjectsSummary, useClients } from '../../lib/queries'
 import { money } from '../../lib/format'
 import ProjectMergeDeleteModal from '../../components/ProjectMergeDeleteModal'
+import EditProjectModal from '../../components/EditProjectModal'
 
 export default function DesignProjectsList() {
   const summaryQ = useDesignProjectsSummary()
@@ -16,6 +17,7 @@ export default function DesignProjectsList() {
   const { hasPermission } = useAuth()
   const [creating, setCreating] = useState(false)
   const [showCompleted, setShowCompleted] = useState(false)
+  const [editId, setEditId] = useState(null)
   const [manage, setManage] = useState(null) // { mode: 'merge' | 'delete', project }
   const canWrite = hasPermission('design_build_manage')
 
@@ -61,6 +63,7 @@ export default function DesignProjectsList() {
                     <td className="num">{money(p.current_inventory_value)}</td>
                     {canWrite && (
                       <td className="whitespace-nowrap text-right">
+                        <button type="button" className="btn-ghost text-xs px-2" onClick={() => setEditId(p.id)}>Edit</button>
                         <button type="button" className="btn-ghost text-xs px-2" onClick={() => setManage({ mode: 'merge', project: p })}>Merge</button>
                         <button type="button" className="btn-ghost text-xs px-2 text-bad" onClick={() => setManage({ mode: 'delete', project: p })}>Delete</button>
                       </td>
@@ -73,6 +76,7 @@ export default function DesignProjectsList() {
         )}
       </Card>
 
+      {editId && <EditProjectModal projectId={editId} onClose={() => setEditId(null)} />}
       {manage && <ProjectMergeDeleteModal mode={manage.mode} project={manage.project} projects={summaryQ.data || []} onClose={() => setManage(null)} />}
       {creating && <NewProjectModal onClose={() => setCreating(false)} />}
     </div>
